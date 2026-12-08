@@ -35,6 +35,36 @@ impl Game<'_> {
         let id = self.spawn_mob_spawned(kind, pos, SpawnSite::Finalizing(reason))?;
         Some(EntityRef::new(level.epoch(), id))
     }
+    /// A mod's `new Entity(type, level)`, `setPos` and `Level.addFreshEntity` for a declared
+    /// general entity type (`spawn_fresh_general_row`): `payload` at the type's payload
+    /// version. None for a level not in place, a client, a position that isn't finite,
+    /// outside the spawnable bounds or in an unloaded chunk, a kind no mod declared as a
+    /// general entity, a payload over the record bound, and a spawn a mod kept out.
+    pub(super) fn level_spawn_general_entity(
+        &mut self,
+        level: LevelRef,
+        kind: &str,
+        pos: [f64; 3],
+        payload: &[u8],
+    ) -> Option<EntityRef> {
+        let slot = super::general::general_type_catalog().slot(kind)?;
+        if payload.len() > super::general::limits::PAYLOAD_LIMIT
+            || self.entity_ids_exhausted()
+            || !self.level_in_place(level)
+            || !pos.iter().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        // BlockPos.containing, as `level_spawn_mob` reads it.
+        let block = pos.map(|v| v.floor() as i32);
+        if self.level_in_spawnable_bounds(level, block) != Some(true)
+            || !self.world.loaded(block[0], block[2])
+        {
+            return None;
+        }
+        let id = self.spawn_fresh_general_row(slot, pos, payload.to_vec())?;
+        Some(EntityRef::new(level.epoch(), id))
+    }
     /// The level's natural spawning limits. None for a stale handle or on a client.
     pub(super) fn level_spawn_limits(&self, level: LevelRef) -> Option<SpawnLimits> {
         self.native_level_world(level)?;

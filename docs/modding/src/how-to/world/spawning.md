@@ -204,6 +204,16 @@ Every mod is asked about every key, so a mod ignores keys it does not own. See [
 `LevelRef::spawn_mob(host, kind, pos, reason)` is `EntityType.spawn`: the mob is made as any of its type is, Parts, attachments and `entity_constructing` included, then `finalize_spawn` and `finalizeSpawn` run with `reason`, and it joins the level (`entity_join_level`; inside a transaction, at its root commit), not persistent. It returns the mob's handle, or `None` with nothing spawned: a kind that isn't a mob, a position that isn't finite, outside `Level.isInSpawnableBounds` or in an unloaded chunk, a level not in place, a client, or a mod that cancelled the spawn or kept the mob out.
 Inside a transaction the join waits for the root commit, so a spawn a mod then keeps out still returns a handle, which reads stale from the commit on. The level's spawn limits, flags and spawn rules don't apply, as they don't to `/summon`. Items, experience and block drops have their own calls (`spawn_item`, `award_experience`, `pop_resource`), and any other entity `summon`. One `award_experience` call awards at most 1,000,000 points (about 400 orbs); a larger amount is cut to that, so give more in several calls.
 
+`LevelRef::spawn_general_entity(host, kind, pos, payload)` spawns a general entity type a mod declared with `Registrar::declare_general_entity`, as a Java mod's `new Entity(type, level)`, `setPos` and `Level.addFreshEntity` do: a new random UUID, no motion, yaw and pitch 0, and `payload` as its payload bytes at the type's declared payload version (`&[]` for none, at most 65,536 bytes). It is constructed (`entity_constructing`), joins the level (`entity_join_level`, not loaded from disk; inside a transaction, at its root commit) and ticks through its parts' `general_entity_tick` from the level's next entity pass; a `Save` type saves with its chunk. It works from `server_tick`, a command and an `EntityPart`'s own tick. It returns the entity's handle, or `None` with nothing spawned: a kind no mod declared as a general entity (vanilla kinds and mobs have `spawn_mob` and `summon`), a payload over the bound, a position that isn't finite, outside `Level.isInSpawnableBounds` or in an unloaded chunk, a level not in place, a client, or a mod that kept the entity out.
+
+```rust,ignore
+fn server_tick(&self, host: &mut dyn mod_api::ServerHost, _: &mut mod_api::ServerTickEvent<'_>) {
+    let Some(level) = host.level("minecraft:overworld") else { return };
+    // the vehicle body, its block set encoded by the mod
+    let body = level.spawn_general_entity(host, "mymod:hull", [8.5, 70.0, 8.5], &encode_blocks());
+}
+```
+
 A level's natural spawning (`NaturalSpawner.spawnForChunk`) also has a policy a mod can change:
 
 - `spawn_limits(host)` and `set_spawn_limits(host, limits)`: a `SpawnLimits` with each spawning category's `getMaxInstancesPerChunk`, `SpawnLimits::VANILLA` (70 monsters, 10 creatures, 15 ambient, 5 axolotls, underground water and water creatures each, 20 water ambient) until a mod sets others. A limit caps the category twice, as vanilla's does: over the level, under `limit * spawnable chunks / 289`, and around each player near the chunk, under `limit`. A limit of 0 stops the category.

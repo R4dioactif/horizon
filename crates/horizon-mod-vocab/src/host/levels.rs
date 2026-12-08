@@ -899,6 +899,34 @@ pub trait LevelsBackendMut {
         reason: SpawnReason,
     ) -> Option<EntityRef>;
     /// Side: server.
+    /// Spawns a general entity of the declared type `kind` (`mymod:hull`, from
+    /// `declare_general_entity`) at `pos` in the level, as a mod's
+    /// `new Entity(type, level)`, `setPos` and `Level.addFreshEntity` do: a
+    /// new random UUID, no velocity, yaw and pitch 0, `payload` as its payload
+    /// bytes at the type's declared payload version (empty for none). The type
+    /// creates it (`entity_constructing`), it joins the level
+    /// (`entity_join_level`, not loaded from disk) and ticks through its
+    /// `general_entity_tick` from the level's next entity pass; a `Save` type
+    /// is saved with its chunk. Any mod may spawn any declared type, as any
+    /// mod may spawn any registered entity type. The new entity as a handle.
+    /// None, with nothing spawned, for a kind no mod declared as a general
+    /// entity (a vanilla kind or a mob included: they have `spawn_mob` and
+    /// `summon`), a payload over 65,536 bytes, a position that isn't finite
+    /// or is outside the spawnable bounds (`Level.isInSpawnableBounds`), an
+    /// unloaded chunk, a stale handle, a level not in place, a client, the
+    /// entity ids exhausted, or an entity a mod kept out.
+    /// Inside a transaction (an `EntityPart` tick's included) its join waits for the root commit,
+    /// so a mod keeping it out is not known at the call: the handle is returned and reads stale
+    /// from the commit on.
+    #[access(WorldOnly)]
+    fn level_spawn_general_entity(
+        &mut self,
+        level: LevelRef,
+        kind: &str,
+        pos: [f64; 3],
+        payload: &[u8],
+    ) -> Option<EntityRef>;
+    /// Side: server.
     /// Sets the level's natural spawning limits ([`SpawnLimits`]), from the next
     /// spawn pass on. They hold until the world closes, while the level is
     /// parked and across its closing and opening again, and are not saved: the

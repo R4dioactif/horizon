@@ -229,6 +229,38 @@ impl DimensionsRegistrar for PartRegistrar {
             density_type,
         });
     }
+    fn add_feature_type(&mut self, name: &str, feature_type: Arc<dyn crate::FeatureType>) {
+        let id = match self.owned_declaration_id(name) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return;
+            }
+        };
+        let refusal = if !valid_level_id(&id) {
+            Some(format!(
+                "{} registered feature type {id:?}, whose name must be lowercase letters, digits \
+                 and _ . - with / between segments, none empty, `.` or `..`",
+                self.mod_id
+            ))
+        } else if self.feature_types.iter().any(|t| *t.id == *id) {
+            Some(format!(
+                "{} registered feature type {id} twice",
+                self.mod_id
+            ))
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            self.refused.push(refusal);
+            return;
+        }
+        self.feature_types.push(FeatureTypeInfo {
+            id: id.into(),
+            mod_id: self.mod_id,
+            feature_type,
+        });
+    }
 }
 
 /// The levels every world has, which no mod's can be.

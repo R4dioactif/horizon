@@ -1,7 +1,7 @@
 use super::EntityType;
 use std::collections::BTreeMap;
 
-/// Preserve template number text while adding content attributes and sound selections.
+/// Preserve template number text while adding content attributes, box and sound selections.
 pub(super) fn mod_entity_row(
     row: &serde_json::value::RawValue,
     t: &EntityType,
@@ -38,6 +38,12 @@ pub(super) fn mod_entity_row(
         ("shadow_strength", t.shadow_strength),
     ] {
         if let Some(value) = value {
+            fields.insert(key.into(), to_raw_value(&value).map_err(fail)?);
+        }
+    }
+    // `EntityType.Builder.sized(width, height)`: the box, with vanilla's default eyes for it.
+    if let (Some(width), Some(height), Some(eyes)) = (t.width, t.height, t.eye_height()) {
+        for (key, value) in [("width", width), ("height", height), ("eye_height", eyes)] {
             fields.insert(key.into(), to_raw_value(&value).map_err(fail)?);
         }
     }

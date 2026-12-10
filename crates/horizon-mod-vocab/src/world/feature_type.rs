@@ -35,6 +35,9 @@ pub trait FeatureType: Send + Sync + 'static {
 }
 
 /// Why a mod feature's placement failed: wraps whatever error the mod's own code produced.
+// no wire: feature types are native-only (a wasm mod's registration is refused), so the error never
+// crosses the wasm boundary
+// exhaustive: its one field is private, so it is only ever built through [`FeatureError::new`]
 pub struct FeatureError(Box<dyn std::error::Error + Send + Sync + 'static>);
 
 impl FeatureError {
@@ -134,6 +137,9 @@ pub(crate) struct FeatureTypeInfo {
 
 /// One registered feature type, as the game's startup adapter reads it.
 // hidden: the game's startup adapter reads the registered types; mods declare them through the registrar.
+// no wire: native-only, read by the game's startup adapter in-process; a wasm mod can't register a
+// feature type
+// exhaustive: built only here, by [`feature_type_declarations`]
 #[doc(hidden)]
 pub struct FeatureTypeDeclaration {
     /// The namespaced id (`mymod:boulder`).

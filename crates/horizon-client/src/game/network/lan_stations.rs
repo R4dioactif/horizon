@@ -416,7 +416,7 @@ impl Game<'_> {
 
     /// The lectern's book and page for the client: everything (`all`), or
     /// what changed since it was last sent.
-    fn lan_send_lectern(&mut self, conn: u32, all: bool) {
+    pub(super) fn lan_send_lectern(&mut self, conn: u32, all: bool) {
         let Some((key, window, sent)) = self
             .lan
             .as_ref()
@@ -751,13 +751,7 @@ impl Game<'_> {
             .and_then(|host| host.menus.get(&conn))
             .and_then(|p| p.station.as_ref())
             .is_some_and(|s| s.kind == StationKind::Anvil);
-        if anvil
-            && self.chat_filter_text(
-                conn,
-                &[name],
-                horizon_client::lan::hub::chat_filter::Place::Anvil,
-            )
-        {
+        if anvil {
             self.lan_station_op(conn, None, |menu, env| {
                 menu.rename(env, name);
             });
@@ -888,7 +882,7 @@ impl Game<'_> {
 
     /// The whole station menu and its changed data slots for the client
     /// (`sendAllDataToRemote` / `broadcastChanges`).
-    fn lan_send_station(&mut self, conn: u32) {
+    pub(super) fn lan_send_station(&mut self, conn: u32) {
         let Some(host) = self.lan.as_mut() else {
             return;
         };

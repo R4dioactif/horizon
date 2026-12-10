@@ -747,6 +747,7 @@ impl StampedItemColumns {
 
 fn bone_meal_stack() -> &'static ItemStack {
     static STACK: std::sync::LazyLock<ItemStack> = std::sync::LazyLock::new(|| ItemStack {
+        stack_id: horizon_core::provenance::StackId::NONE,
         item: "minecraft:bone_meal".into(),
         count: 1,
         damage: 0,
@@ -1133,6 +1134,13 @@ impl Game<'_> {
         };
         self.pot_store(pos, &mut tag, Some(item));
     }
+    #[allow(dead_code)] // Used by the station ledger hooks of WIRE-3 (#21543); tests use it here.
+    pub(super) fn pot_item_for_transfer(&self, tag: &Tag) -> Option<ItemStack> {
+        horizon_client::lan::provenance::maybe_disk_codec(self.provenance_on(), || {
+            pot_item(tag, self.items())
+        })
+    }
+
     /// Write a pot's saved item slot, keeping the tag's other metadata.
     fn pot_store(&mut self, pos: Pos, tag: &mut Tag, item: Option<ItemStack>) {
         if let Tag::Compound(map) = tag {
@@ -2972,6 +2980,7 @@ mod mod_container_tests {
     #[test]
     fn a_slot_takes_up_to_its_containers_limit() {
         let books = |count| ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: "minecraft:book".into(),
             count,
             damage: 0,
@@ -3090,6 +3099,7 @@ mod part_front_tests {
 
     fn stack(item: &str, count: u32) -> ItemStack {
         ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: item.into(),
             count,
             damage: 0,

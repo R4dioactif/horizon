@@ -32,6 +32,11 @@ pub(super) fn mod_entity_row(
     if !t.passenger_attachments.is_empty() {
         let raw = to_raw_value(&t.passenger_attachments).map_err(fail)?;
         fields.insert("passenger_attachments".into(), raw);
+    } else if let Some(height) = t.width.and(t.height) {
+        // `EntityAttachments.createDefault(width, height)`, which `scalable` gives a declared
+        // box: the passenger seat at the top of the box, not the template's.
+        let seat = to_raw_value(&[[0.0, height, 0.0]]).map_err(fail)?;
+        fields.insert("passenger_attachments".into(), seat);
     }
     for (key, value) in [
         ("shadow_radius", t.shadow_radius),

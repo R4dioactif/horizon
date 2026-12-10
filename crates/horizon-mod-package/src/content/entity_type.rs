@@ -41,11 +41,11 @@ pub struct EntityType {
     /// a living type's box width in blocks, given with `height` as
     /// `EntityType.Builder.sized(width, height)` takes them. Both omitted,
     /// the type keeps its template's box and eyes.
-    #[serde(default, deserialize_with = "deserialize_side")]
+    #[serde(default, deserialize_with = "deserialize_width")]
     pub width: Option<f32>,
     /// a living type's box height in blocks, given with `width`. Its eyes are
     /// then vanilla's default for the box, `0.85 * height`.
-    #[serde(default, deserialize_with = "deserialize_side")]
+    #[serde(default, deserialize_with = "deserialize_height")]
     pub height: Option<f32>,
 }
 
@@ -156,8 +156,20 @@ impl EntityType {
 /// A box side read as a number of any size and narrowed to `f32` as `sized` takes it, so
 /// one past `f32` becomes infinite and is refused by [`EntityType::validate_box`] naming
 /// the field, whatever float parsing serde_json was built with.
-fn deserialize_side<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
-    Ok(Some(f64::deserialize(d)? as f32))
+/// A value that is not a number is refused naming `field`.
+fn deserialize_side<'de, D: serde::Deserializer<'de>>(
+    d: D,
+    field: &str,
+) -> Result<Option<f32>, D::Error> {
+    let value = f64::deserialize(d)
+        .map_err(|e| serde::de::Error::custom(format!("{field} is not a number: {e}")))?;
+    Ok(Some(value as f32))
+}
+fn deserialize_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    deserialize_side(d, "width")
+}
+fn deserialize_height<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    deserialize_side(d, "height")
 }
 
 fn deserialize_shadow<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
@@ -213,7 +225,7 @@ capabilities = ["registries"]
     }
 
     /// A box that is not one is refused naming the file and the field: a side
-    /// at 0 or below or past `f32`, one side without the other, a box on a
+    /// at 0 or below, past `f32` or not a number, one side without the other, a box on a
     /// thrown type and a misspelt field.
     #[test]
     fn a_bad_box_is_refused_naming_the_file_and_the_field() {
@@ -234,6 +246,14 @@ capabilities = ["registries"]
             (
                 zombie(r#", "width": 1e100, "height": 1.8"#),
                 "width is a finite number above 0",
+            ),
+            (
+                zombie(r#", "width": "1.4", "height": 1.8"#),
+                "width is not a number",
+            ),
+            (
+                zombie(r#", "width": 0.6, "height": null"#),
+                "height is not a number",
             ),
             (zombie(r#", "width": 0.6"#), "width is given without height"),
             (

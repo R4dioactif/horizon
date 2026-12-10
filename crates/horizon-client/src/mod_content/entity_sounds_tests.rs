@@ -37,8 +37,8 @@ fn a_living_mod_types_row_is_its_templates_with_its_attributes() {
 }
 
 /// A declared box replaces the template's width and height, and its eyes are
-/// `sized`'s default for it (`0.85 * height`); every other field keeps the
-/// template's text. With no box the row is the template's, byte for byte.
+/// `sized`'s default for it (`0.85 * height`) and its passenger seat the top of the box
+/// unless it places its own; every other field keeps the template's text. With no box the row is the template's, byte for byte.
 #[test]
 fn a_living_mod_types_declared_box_replaces_its_templates() {
     let zombie = r#"{"attributes":{"minecraft:movement_speed":0.23000000417232513},"category":"monster","eye_height":1.74,"fire_immune":false,"height":1.95,"width":0.6}"#;
@@ -67,6 +67,14 @@ fn a_living_mod_types_declared_box_replaces_its_templates() {
         .replace(r#""eye_height":1.74"#, r#""eye_height":0.765"#)
         .replace(r#""height":1.95"#, r#""height":0.9"#)
         .replace(r#""width":0.6"#, r#""width":1.4"#);
-    assert_eq!(boxed, expected);
+    // `createDefault(width, height)`'s passenger seat, at the top of the declared box.
+    let mut expected: serde_json::Value = serde_json::from_str(&expected).unwrap();
+    expected["passenger_attachments"] = serde_json::json!([[0.0, 0.9, 0.0]]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&boxed).unwrap(), expected);
     assert_eq!(0.9f32 * 0.85f32, 0.765f32);
+    // Seats the type places itself stay as given.
+    let mut seated = raider(Some(1.4), Some(0.9));
+    seated.passenger_attachments = vec![[0.0, 0.7, -0.1]];
+    let seated: serde_json::Value = serde_json::from_str(&text(&seated)).unwrap();
+    assert_eq!(seated["passenger_attachments"], serde_json::json!([[0.0, 0.7, -0.1]]));
 }

@@ -5,21 +5,17 @@ use super::super::mod_features::{
 };
 use super::super::overrides::WorldgenOverrides;
 use super::*;
-use crate::registry::{BlockRegistry, BlockStateId};
 
-/// `{"type": "worldgen_test:pillar", "height": h}`: h gold blocks from the surface up.
+/// `{"type": "worldgen_test:pillar", "height": h}`: h gold blocks from the surface up, the gold
+/// looked up in the placing world's registry.
 struct Pillar;
 struct Placed {
-    gold: BlockStateId,
     height: i32,
 }
 impl ModFeatureType for Pillar {
-    fn decode(&self, json: &str, registry: &BlockRegistry) -> Result<Arc<dyn ModFeature>, String> {
+    fn decode(&self, json: &str) -> Result<Arc<dyn ModFeature>, String> {
         let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
         Ok(Arc::new(Placed {
-            gold: registry
-                .default_state("minecraft:gold_block")
-                .ok_or("no gold")?,
             height: value["height"].as_i64().ok_or("no height")? as i32,
         }))
     }
@@ -30,8 +26,12 @@ impl ModFeature for Placed {
         world: &mut dyn ModFeatureWorld,
         _: &mut dyn ModFeatureRandom,
         [x, y, z]: [i32; 3],
-    ) -> bool {
-        (0..self.height).all(|dy| world.set_block([x, y + dy, z], self.gold))
+    ) -> Result<bool, String> {
+        let gold = world
+            .registry()
+            .and_then(|registry| registry.default_state("minecraft:gold_block"))
+            .ok_or("no gold")?;
+        Ok((0..self.height).all(|dy| world.set_block([x, y + dy, z], gold, 3)))
     }
 }
 

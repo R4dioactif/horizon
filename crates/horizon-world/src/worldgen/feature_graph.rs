@@ -807,11 +807,7 @@ impl FeatureDefinition {
                     )?),
                 })
             }
-            _ => match super::mod_features::ModFeatureDefinition::decode(
-                &kind,
-                json,
-                blocks.map(|b| b.registry()),
-            ) {
+            _ => match super::mod_features::ModFeatureDefinition::decode(&kind, json) {
                 Some(feature) => feature.map(|f| Self::Mod(Box::new(f))),
                 None => BasicFeature::from_json(json).map(Self::Basic),
             },

@@ -311,6 +311,9 @@ impl Game<'_> {
                         if !player_near
                             && clear_of_mobs
                             && m.is_static_mannequin()
+                            // A type that hears `general_entity_tick` takes the full tick, which
+                            // tells it once per tick as `Entity.tick` would.
+                            && !template_ticks.hears(&m.kind)
                             && m.position.y >= f64::from(base.world.bottom_y() - 64)
                         {
                             m.despawn = mod_api::Despawn::default();

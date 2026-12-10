@@ -273,3 +273,41 @@ fn a_panicking_template_tick_rolls_back_and_the_pass_goes_on() {
         assert_eq!(ids, [CITIZEN_A, CITIZEN_B, TRADER]);
     });
 }
+
+/// A mob of the type copying `minecraft:mannequin`, static (immovable, invulnerable, no
+/// player near), still hears its tick each pass: the static-mannequin shortcut, which skips
+/// the full tick, is for types that don't hear one.
+#[test]
+#[ignore = "daily"]
+fn a_static_mannequin_template_mob_still_hears_its_tick() {
+    const MANNEQUIN: u32 = 84;
+    with_citizens(false, |game, _| {
+        let template = game
+            .res
+            .mob_types()
+            .get("minecraft:mannequin")
+            .unwrap()
+            .clone();
+        let kind = Arc::new(horizon_client::mobs::MobType {
+            id: "mymod:citizen".to_owned(),
+            ..(*template).clone()
+        });
+        let mut mob = Mob::new(MANNEQUIN, kind, Vec3::new(7.0, 80.0, 0.5), 0.0);
+        mob.no_gravity = true;
+        mob.on_ground = true;
+        mob.invulnerable_flag = true;
+        mob.extra.immovable = true;
+        game.mobs.push(mob);
+        COUNTER.set(game, Holder::Entity(MANNEQUIN), 40).unwrap();
+        for _ in 0..4 {
+            game.tick_creature_entities().unwrap();
+        }
+        assert!(
+            game.mobs
+                .iter()
+                .any(|m| m.id == MANNEQUIN && m.is_static_mannequin()),
+            "the fixture's mannequin is static"
+        );
+        assert_eq!(counter(game, MANNEQUIN), 44);
+    });
+}

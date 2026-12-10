@@ -3547,15 +3547,33 @@ pub struct Updates {
     pub launcher: Option<Release>,
 }
 
-/// The newest Horizon build with a build here (the current Nightly), if it isn't installed and
-/// no installed version is newer. Two Nightlies of one day compare equal: the one on GitHub is
-/// the update.
+/// The newest installable game release, skipping pre-releases.
+fn latest_installable_update(releases: &[Release]) -> Option<&Release> {
+    releases.iter().find(|r| r.asset.is_some() && !r.prerelease)
+}
+
+/// Nightlies of the same date keep their signed catalog order when both are listed.
+fn compare_catalog_versions(a: &str, b: &str, releases: &[Release]) -> std::cmp::Ordering {
+    let by_version = compare_versions(a, b);
+    if !by_version.is_eq() || a == b {
+        return by_version;
+    }
+    let rank = |tag: &str| {
+        releases
+            .iter()
+            .position(|release| release.nightly.is_some() && release.tag == tag)
+    };
+    rank(a).zip(rank(b)).map_or(by_version, |(a, b)| b.cmp(&a))
+}
+
+/// The current installable Nightly or release, if it isn't installed and no installed version
+/// is newer. Keep the full catalog here so an unavailable same-day build still orders updates.
 pub fn horizon_update(releases: &[Release], installed: &[String]) -> Option<Release> {
-    let newest = latest(releases)?;
+    let newest = latest_installable_update(releases)?;
     let newer = !installed.contains(&newest.tag)
         && installed
             .iter()
-            .all(|t| compare_versions(&newest.tag, t).is_ge());
+            .all(|t| compare_catalog_versions(&newest.tag, t, releases).is_ge());
     newer.then(|| newest.clone())
 }
 
@@ -3601,7 +3619,7 @@ fn releases_and_updates_with(
     };
     let releases = game_releases(list);
     let installed_versions = installed();
-    let horizon = horizon_update(&installable_updates(&releases), &installed_versions)
+    let horizon = horizon_update(&releases, &installed_versions)
         .or_else(|| architecture_update(&releases, &installed_versions));
     on_releases(Ok(releases));
     Ok(Updates {
@@ -3661,10 +3679,7 @@ fn install_tag_with(
     };
     let releases = releases()?;
     let release = if tag == "latest" {
-        releases
-            .iter()
-            .find(|r| r.asset.is_some() && !r.prerelease)
-            .ok_or_else(|| crate::refusals::no_build(None))?
+        latest_installable_update(&releases).ok_or_else(|| crate::refusals::no_build(None))?
     } else {
         release_selection::by_tag(&releases, tag)
             .ok_or_else(|| format!("No Horizon release is tagged {tag}."))?
@@ -3673,7 +3688,7 @@ fn install_tag_with(
         return Err(crate::refusals::no_build(Some(&release.tag)));
     }
     let before = installed();
-    let downgrade = nightly_downgrade(release, &before);
+    let downgrade = nightly_downgrade(release, &releases, &before);
     if let Some(warning) = &downgrade {
         eprintln!("{warning}");
     }
@@ -3711,19 +3726,22 @@ fn install_tag_with(
 /// A warning when `release` is a Nightly older than a Nightly already installed: a rollback, which is
 /// allowed, but never what an update should do silently (an older build served as the current one
 /// shows its own date, since that date is signed). None otherwise.
-pub fn nightly_downgrade(release: &Release, installed: &[String]) -> Option<String> {
+pub fn nightly_downgrade(
+    release: &Release,
+    releases: &[Release],
+    installed: &[String],
+) -> Option<String> {
     release.nightly.as_ref()?;
     let newest = installed
         .iter()
         .filter(|v| crate::nightly::date_of(v).is_some())
+        .filter(|v| compare_catalog_versions(&release.tag, v, releases).is_lt())
         .max_by(|a, b| compare_versions(a, b))?;
-    compare_versions(&release.tag, newest).is_lt().then(|| {
-        crate::i18n::trf(
-            "{tag} is older than {newest}, which is installed: installing it as a rollback. The selection \
-             only moves to it when you pick it.",
-            &[("tag", &release.tag), ("newest", newest)],
-        )
-    })
+    Some(crate::i18n::trf(
+        "{tag} is older than {newest}, which is installed: installing it as a rollback. The selection \
+         only moves to it when you pick it.",
+        &[("tag", &release.tag), ("newest", newest)],
+    ))
 }
 
 /// The launcher's own path, read once at start: after a self-update the running file is gone.
@@ -4995,7 +5013,7 @@ mod tests {
     #[test]
     fn the_newest_installable_nightly_is_current_for_each_platform() {
         let newest = "nightly-2026-12-06-11cd443";
-        let mac_nightly = "nightly-2026-11-22-f1bb66f";
+        let mac_nightly = "nightly-2026-12-06-f1bb66f";
         let older = "nightly-2026-11-21-0123456";
         let mac_arm = "horizon-macos-arm64.zip";
         let mac_intel = "horizon-macos-x64.zip";
@@ -5015,7 +5033,7 @@ mod tests {
             tag(newest, "Nightly 2026-12-06 · 11cd443", &[windows_x64]),
             tag(
                 mac_nightly,
-                "Nightly 2026-11-22 · f1bb66f",
+                "Nightly 2026-12-06 · f1bb66f",
                 &[mac_arm, mac_intel]
             ),
         ]));
@@ -5037,8 +5055,10 @@ mod tests {
                 current.asset,
                 Some((format!("https://dl.example/{mac_nightly}/{mac_asset}"), 1))
             );
-            assert_eq!(horizon_update(&eligible, &[]).unwrap().tag, mac_nightly);
-            assert!(horizon_update(&eligible, &[newest.into()]).is_none());
+            assert_eq!(horizon_update(&releases, &[]).unwrap().tag, mac_nightly);
+            assert!(horizon_update(&releases, &[newest.into()]).is_none());
+            assert!(horizon_update(&releases, &["nightly-2026-12-07-0123456".into()]).is_none());
+            assert!(nightly_downgrade(current, &releases, &[newest.into()]).is_some());
         }
 
         let windows = game_releases_with(&list, Some(windows_arm), Some(windows_x64));
@@ -6607,20 +6627,25 @@ pub fn {f}("
             "nightly-2026-10-28-0c02067".to_owned(),
         ];
         let warning =
-            nightly_downgrade(&nightly("nightly-2026-10-21-aaaaaaa"), &installed).unwrap();
+            nightly_downgrade(&nightly("nightly-2026-10-21-aaaaaaa"), &[], &installed).unwrap();
         assert!(
             warning.contains("older than nightly-2026-10-28-0c02067"),
             "{warning}"
         );
-        assert!(nightly_downgrade(&nightly("nightly-2026-10-29-bbbbbbb"), &installed).is_none());
-        assert!(nightly_downgrade(&nightly("nightly-2026-10-28-0c02067"), &installed).is_none());
+        assert!(
+            nightly_downgrade(&nightly("nightly-2026-10-29-bbbbbbb"), &[], &installed).is_none()
+        );
+        assert!(
+            nightly_downgrade(&nightly("nightly-2026-10-28-0c02067"), &[], &installed).is_none()
+        );
         // No Nightly installed, or a release: nothing to warn about.
         assert!(
-            nightly_downgrade(&nightly("nightly-2026-10-21-aaaaaaa"), &installed[..1]).is_none()
+            nightly_downgrade(&nightly("nightly-2026-10-21-aaaaaaa"), &[], &installed[..1])
+                .is_none()
         );
         let mut release = nightly("v0.2.80");
         release.nightly = None;
-        assert!(nightly_downgrade(&release, &installed).is_none());
+        assert!(nightly_downgrade(&release, &[], &installed).is_none());
     }
 
     #[test]
@@ -7372,7 +7397,7 @@ pub fn {f}("
         );
         let offered = |installed: &[&str]| {
             let installed: Vec<String> = installed.iter().map(|t| t.to_string()).collect();
-            horizon_update(&installable_updates(&releases), &installed).map(|r| r.tag)
+            horizon_update(&releases, &installed).map(|r| r.tag)
         };
         let current = Some("nightly-2026-10-28-9b772b2".to_string());
         // A player of the release channel, a new player, one on an older Nightly of the same day.

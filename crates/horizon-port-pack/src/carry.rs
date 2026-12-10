@@ -2106,28 +2106,33 @@ fn stone_template(template: &'static str) -> &'static str {
 /// The blocks the carried `minecraft:mineable/pickaxe` tag names, 1.21's `tags/block` and
 /// 1.20's `tags/blocks`, `#tag`s followed through the carried block tags.
 fn tagged_pickaxe(inside: &Path) -> BTreeSet<String> {
-    fn members(inside: &Path, folder: &str, tag: &str, depth: u8, out: &mut BTreeSet<String>) {
-        let Some((ns, path)) = tag.split_once(':') else {
-            return;
+    // Each tag is read once (repeats and cycles are skipped), with no depth limit, as the
+    // game's resolver does. A bare `#path` is `minecraft:`'s, and a tag's `tags/block/` file
+    // takes precedence over a stale `tags/blocks/` copy the rename kept in place.
+    let mut out = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut todo = vec!["minecraft:mineable/pickaxe".to_owned()];
+    while let Some(tag) = todo.pop() {
+        if !seen.insert(tag.clone()) {
+            continue;
+        }
+        let (ns, path) = tag.split_once(':').unwrap_or(("minecraft", &tag));
+        let Some(bytes) = ["block", "blocks"].iter().find_map(|folder| {
+            fs::read(inside.join(format!("data/{ns}/tags/{folder}/{path}.json"))).ok()
+        }) else {
+            continue;
         };
-        let v: Value = fs::read(inside.join(format!("data/{ns}/tags/{folder}/{path}.json")))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let v: Value = serde_json::from_slice(&bytes).unwrap_or_default();
         for e in v["values"].as_array().into_iter().flatten() {
             let id = e.as_str().or_else(|| e["id"].as_str()).unwrap_or_default();
             match id.strip_prefix('#') {
-                Some(t) if depth < 8 => members(inside, folder, t, depth + 1, out),
-                Some(_) => {}
+                Some(t) if t.contains(':') => todo.push(t.to_owned()),
+                Some(t) => todo.push(format!("minecraft:{t}")),
                 None => {
                     out.insert(id.to_owned());
                 }
             }
         }
-    }
-    let mut out = BTreeSet::new();
-    for folder in ["block", "blocks"] {
-        members(inside, folder, "minecraft:mineable/pickaxe", 0, &mut out);
     }
     out
 }
@@ -2491,6 +2496,62 @@ mod tests {
             "minecraft:stone_pressure_plate"
         );
         assert_eq!(report.blocks["test_plank_slab"], "minecraft:oak_slab");
+    }
+
+    /// The pickaxe tag is followed as the game resolves tags: a bare `#path` is
+    /// `minecraft:`'s, a chain has no depth limit, a tag named twice is read once, and a tag's
+    /// `tags/block/` file wins over a stale `tags/blocks/` copy kept beside it.
+    #[test]
+    fn the_pickaxe_tag_resolves_as_the_game_resolves_tags() {
+        let dir = temp_dir("pickaxe-tags");
+        let jar = dir.join("tags.jar");
+        let slab = br#"{"variants":{"type=bottom":{"model":"minecraft:block/stone_slab"}}}"#;
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            (
+                "assets/example/blockstates/deep_slab.json".into(),
+                slab.to_vec(),
+            ),
+            (
+                "assets/example/blockstates/bare_slab.json".into(),
+                slab.to_vec(),
+            ),
+            (
+                "assets/example/blockstates/stale_slab.json".into(),
+                slab.to_vec(),
+            ),
+            (
+                "data/minecraft/tags/block/mineable/pickaxe.json".into(),
+                br##"{"values":["#example:t0","#example:t0","#custom_stone"]}"##.to_vec(),
+            ),
+            (
+                "data/minecraft/tags/block/custom_stone.json".into(),
+                br#"{"values":["example:bare_slab"]}"#.to_vec(),
+            ),
+            (
+                "data/minecraft/tags/blocks/mineable/pickaxe.json".into(),
+                br#"{"values":["example:stale_slab"]}"#.to_vec(),
+            ),
+        ];
+        for i in 0..12 {
+            let next = if i < 11 {
+                format!(r##"{{"values":["#example:t{}","#example:t0"]}}"##, i + 1)
+            } else {
+                r#"{"values":["example:deep_slab"]}"#.to_owned()
+            };
+            files.push((
+                format!("data/example/tags/block/t{i}.json"),
+                next.into_bytes(),
+            ));
+        }
+        let refs: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(p, b)| (p.as_str(), b.as_slice()))
+            .collect();
+        write_jar(&jar, &refs);
+        let report = carry_alone(&jar, &dir.join("out")).unwrap();
+        assert_eq!(report.blocks["deep_slab"], "minecraft:stone_slab");
+        assert_eq!(report.blocks["bare_slab"], "minecraft:stone_slab");
+        assert_eq!(report.blocks["stale_slab"], "minecraft:oak_slab");
     }
 
     /// A jar made for 1.20 or older names its data folders as before 1.21 (`recipes/`,

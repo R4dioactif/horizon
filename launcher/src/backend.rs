@@ -748,14 +748,15 @@ fn is_launcher_tag(tag: &str) -> bool {
     launcher_version(tag).is_some()
 }
 
-/// Horizon builds the releases list offers, newest first: Nightlies (the newest one is the
-/// current build), then releases. Launcher, SDK and tool tags are left out.
+/// Horizon builds the releases list offers, newest first: Nightlies, then releases.
+/// The newest Nightly with a build for this platform is current. Launcher, SDK and tool tags
+/// are left out.
 pub fn releases() -> Result<Vec<Release>, String> {
     Ok(game_releases(release_list()?.releases()?))
 }
 
 /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
-/// ([`crate::nightly::version_of`]); only the newest one is an update.
+/// ([`crate::nightly::version_of`]). Only the newest Nightly with a build here is an update.
 pub(crate) fn game_releases(list: &horizon_release_sign::dist::Releases) -> Vec<Release> {
     let settings = Settings::load();
     let assets = game_assets_for(
@@ -797,7 +798,7 @@ fn game_releases_with(
     out.sort_by(|a, b| compare_versions(&b.tag, &a.tag));
     let mut current = true;
     for r in out.iter_mut().filter(|r| r.nightly.is_some()) {
-        r.prerelease = !std::mem::take(&mut current);
+        r.prerelease = r.asset.is_none() || !std::mem::take(&mut current);
     }
     out
 }
@@ -4990,6 +4991,71 @@ mod tests {
         );
         assert_eq!(installable_updates(&releases).len(), 1);
     }
+
+    #[test]
+    fn the_newest_installable_nightly_is_current_for_each_platform() {
+        let newest = "nightly-2026-12-06-11cd443";
+        let mac_nightly = "nightly-2026-11-22-f1bb66f";
+        let older = "nightly-2026-11-21-0123456";
+        let mac_arm = "horizon-macos-arm64.zip";
+        let mac_intel = "horizon-macos-x64.zip";
+        let windows_x64 = "horizon-windows-x64.zip";
+        let windows_arm = "horizon-windows-arm64.zip";
+        let tag = |tag: &str, title: &str, assets: &[&str]| {
+            serde_json::json!({
+                "tag_name": tag,
+                "name": title,
+                "assets": assets.iter().map(|name| serde_json::json!({
+                    "name": name, "size": 1,
+                })).collect::<Vec<_>>(),
+            })
+        };
+        let list = listed(&serde_json::json!([
+            tag(older, "Nightly 2026-11-21 · 0123456", &[mac_arm, mac_intel]),
+            tag(newest, "Nightly 2026-12-06 · 11cd443", &[windows_x64]),
+            tag(
+                mac_nightly,
+                "Nightly 2026-11-22 · f1bb66f",
+                &[mac_arm, mac_intel]
+            ),
+        ]));
+
+        for mac_asset in [mac_arm, mac_intel] {
+            let releases = game_releases_with(&list, Some(mac_asset), None);
+            assert_eq!(releases.len(), 3);
+            assert_eq!(releases[0].tag, newest);
+            assert!(releases[0].asset.is_none());
+            assert!(releases[0].prerelease);
+            assert_eq!(releases[2].tag, older);
+            assert!(releases[2].prerelease);
+
+            let eligible = installable_updates(&releases);
+            assert_eq!(eligible.len(), 1);
+            let current = latest(&eligible).unwrap();
+            assert_eq!(current.tag, mac_nightly);
+            assert_eq!(
+                current.asset,
+                Some((format!("https://dl.example/{mac_nightly}/{mac_asset}"), 1))
+            );
+            assert_eq!(horizon_update(&eligible, &[]).unwrap().tag, mac_nightly);
+            assert!(horizon_update(&eligible, &[newest.into()]).is_none());
+        }
+
+        let windows = game_releases_with(&list, Some(windows_arm), Some(windows_x64));
+        let eligible = installable_updates(&windows);
+        let current = latest(&eligible).unwrap();
+        assert_eq!(current.tag, newest);
+        assert_eq!(
+            current.asset,
+            Some((format!("https://dl.example/{newest}/{windows_x64}"), 1))
+        );
+
+        let unavailable = game_releases_with(&list, Some("horizon-linux-x86_64.tar.gz"), None);
+        assert_eq!(unavailable.len(), 3);
+        assert!(unavailable.iter().all(|release| release.asset.is_none()));
+        assert!(installable_updates(&unavailable).is_empty());
+    }
+
     use std::cmp::Ordering::*;
     use std::ffi::OsStr;
 

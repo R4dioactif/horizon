@@ -3155,8 +3155,14 @@ impl OverworldGenerator {
             )?;
             preset_json["dimensions"][dimension].clone()
         };
-        if stem["generator"]["type"].as_str() != Some("minecraft:noise") {
-            return Err(resource(format!("{dimension} is not a noise generator")));
+        match stem["generator"]["type"].as_str() {
+            Some("minecraft:noise") => {}
+            // `FlatLevelSource`: a data pack's level stem may be superflat too.
+            Some("minecraft:flat") => {
+                let flat = Self::flat_settings_of(&stem["generator"]["settings"]);
+                return Self::flat_of_type(data, seed, &flat, with_structures, &stem["type"]);
+            }
+            _ => return Err(resource(format!("{dimension} is not a noise generator"))),
         }
         Self::from_stem(data, seed, &stem, with_structures, regions, None)
     }
@@ -4327,6 +4333,49 @@ mod tests {
         assert_eq!(
             kept("minecraft:air", true, false, "minecraft:trees_plains"),
             None
+        );
+    }
+
+    /// A data pack's level stem with a `minecraft:flat` generator opens as `FlatLevelSource`,
+    /// over its own dimension type's build range, and a stem with no layers (a void) opens
+    /// too.
+    #[test]
+    #[ignore = "daily"]
+    fn a_pack_level_stem_with_a_flat_generator_opens_over_its_dimension_type() {
+        let root = test_root();
+        let registry: &'static BlockRegistry = Box::leak(Box::new(
+            crate::level::data::load_registry(&root).expect("registry"),
+        ));
+        let mut ov = WorldgenOverrides::default();
+        ov.set(
+            overrides::DIMENSION_TYPES,
+            "test:deep",
+            r#"{"min_y":-128,"height":384,"logical_height":384}"#.to_owned(),
+        );
+        let flat = |layers: &str| {
+            format!(
+                r#"{{"type":"test:deep","generator":{{"type":"minecraft:flat","settings":{{"biome":"minecraft:the_void","lakes":false,"features":false,"layers":[{layers}],"structure_overrides":[]}}}}}}"#
+            )
+        };
+        ov.set(
+            overrides::DIMENSIONS,
+            "test:floor",
+            flat(r#"{"block":"minecraft:stone","height":1}"#),
+        );
+        ov.set(overrides::DIMENSIONS, "test:void", flat(""));
+        let data = GeneratorData::load_with(&root.join("worldgen"), registry, &ov).unwrap();
+        let open = |dimension| {
+            OverworldGenerator::for_world(data.clone(), 0, "minecraft:normal", dimension, false)
+        };
+        let floor = open("test:floor").expect("a flat level stem opens");
+        assert_eq!(
+            floor.pipeline.level(),
+            (-128, 384),
+            "the stem's own build range"
+        );
+        assert!(
+            open("test:void").is_ok(),
+            "a flat stem with no layers opens"
         );
     }
 

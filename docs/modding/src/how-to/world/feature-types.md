@@ -109,10 +109,14 @@ it as it does a vanilla feature that fails.
 Writes reach the chunks being decorated: the centre chunk and the ring around it, as Java's
 `WorldGenRegion`. `set_block` hands your flags to the world unchanged, as Java's `setBlock` does:
 most vanilla features write with `NEIGHBORS | CLIENTS`, while a few use `CLIENTS` alone or
-`INVISIBLE | SKIP_BLOCK_ENTITY_SIDE_EFFECTS`, and a port can keep whichever the original used. A
-read or write that fails ends your feature: the rest of its reads (`seed`, `min_y` and `max_y`
-included) answer `None`, its writes `false`, and the game counts the feature as failed for that
-chunk.
+`INVISIBLE | SKIP_BLOCK_ENTITY_SIDE_EFFECTS`, and a port can keep whichever the original used.
+`set_block`'s `true` says the write was accepted, as Java's does, not that the block changed.
+
+Two answers are ordinary and don't end anything: a `set_block` outside the writable area answers
+`false`, and a read the world can't answer here (a reserved one, or `block_in_tag` with no tags to
+ask) answers `None`; your feature carries on. A read or write that fails is different: it ends
+your feature, the rest of its reads (`seed`, `min_y` and `max_y` included) answer `None`, its
+writes `false`, and the game counts the feature as failed for that chunk.
 
 `max_y` is the highest Y a block can occupy (319 in a default overworld), not one past it. If you
 are porting from a version whose `getMaxBuildHeight` answered the first Y above the build limit,

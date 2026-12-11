@@ -1384,15 +1384,23 @@ fn bounds(v: Option<&Value>, default: (i64, i64), open: (i64, i64)) -> (i64, i64
 /// rows, a row wider than three, or rows of different widths ([`shrink`] reads them as a
 /// rectangle).
 fn pattern_error(pattern: &[Vec<char>]) -> Option<&'static str> {
+    // Java's `String.length()`: UTF-16 units, so a symbol outside the BMP counts as two.
+    let width = |row: &Vec<char>| row.iter().map(|c| c.len_utf16()).sum::<usize>();
     if pattern.len() > 3 {
         return Some("Invalid pattern: too many rows, 3 is maximum");
     }
-    if pattern.iter().any(|row| row.len() > 3) {
-        return Some("Invalid pattern: too many columns, 3 is maximum");
-    }
-    let width = pattern.first().map_or(0, Vec::len);
-    if pattern.iter().any(|row| row.len() != width) {
-        return Some("Invalid pattern: each row must be the same width");
+    let Some(first) = pattern.first() else {
+        return Some("Invalid pattern: empty pattern not allowed");
+    };
+    let first = width(first);
+    // Row by row, as vanilla checks: the first row at fault decides the message.
+    for row in pattern {
+        if width(row) > 3 {
+            return Some("Invalid pattern: too many columns, 3 is maximum");
+        }
+        if width(row) != first {
+            return Some("Invalid pattern: each row must be the same width");
+        }
     }
     None
 }
@@ -1854,8 +1862,8 @@ impl Recipes {
                         .flatten()
                         .filter_map(|r| r.as_str().map(|s| s.chars().collect()))
                         .collect();
-                    // `ShapedRecipePattern.Data`'s codec: one to three rows, each the same
-                    // width and at most three; a recipe that breaks them is skipped, not read.
+                    // `ShapedRecipePattern.Data`'s codec: one to three rows, all one width of at
+                    // most three; a recipe that breaks them is skipped with its message, not read.
                     if let Some(why) = pattern_error(&pattern) {
                         log::error!("recipes: {name} skipped: {why}");
                         continue;

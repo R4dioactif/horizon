@@ -1,6 +1,6 @@
 //! A shaped recipe whose pattern `ShapedRecipePattern.Data`'s codec refuses is skipped, as the
 //! codec's error skips it in vanilla; the other recipes still load.
-use super::Recipes;
+use super::{Recipes, pattern_error};
 use crate::items::Items;
 use serde_json::json;
 
@@ -32,4 +32,15 @@ fn a_shaped_recipe_vanillas_codec_refuses_is_skipped_not_read() {
     .expect("a refused recipe doesn't stop the load");
     let names: Vec<&str> = recipes.crafting.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["test:plain"]);
+}
+
+#[test]
+fn a_refused_pattern_gets_vanillas_message_for_its_first_fault() {
+    let rows = |rows: &[&str]| -> Vec<Vec<char>> { rows.iter().map(|r| r.chars().collect()).collect() };
+    // Vanilla's codec walks the rows in order: `AB` breaks the width before `AAAA` breaks the limit.
+    assert_eq!(
+        pattern_error(&rows(&["A", "AB", "AAAA"])),
+        Some("Invalid pattern: each row must be the same width")
+    );
+    assert_eq!(pattern_error(&rows(&[])), Some("Invalid pattern: empty pattern not allowed"));
 }

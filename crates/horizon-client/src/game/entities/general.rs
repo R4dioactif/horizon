@@ -941,8 +941,10 @@ impl Game<'_> {
     }
 
     /// A fresh row of the declared type `slot` (`new Entity(type, level)`,
-    /// `setPos`, `Level.addFreshEntity`): a new random UUID, no velocity, yaw
-    /// and pitch 0, `payload` at the type's declared payload version. The type
+    /// `setPos`, `setDeltaMovement`, `setYRot`, `setXRot`,
+    /// `Level.addFreshEntity`): a new random UUID, `velocity`, `rotation` (yaw
+    /// and pitch, the pitch wrapped and clamped as `setXRot` does) and no
+    /// payload bytes at the type's declared payload version. The type
     /// constructs it, then it joins through the boundary every fresh spawn
     /// takes (`native_joins_flush`, not loaded from disk) and ticks from the
     /// next pass. Its id, or None when a mod kept it out (inside a
@@ -951,7 +953,8 @@ impl Game<'_> {
         &mut self,
         slot: usize,
         pos: [f64; 3],
-        payload: Vec<u8>,
+        velocity: [f64; 3],
+        rotation: [f32; 2],
     ) -> Option<u32> {
         let catalog = general_type_catalog();
         self.next_entity += 1;
@@ -968,11 +971,11 @@ impl Game<'_> {
             type_slot: slot,
             previous: position,
             position,
-            velocity: Vec3::new(0.0, 0.0, 0.0),
-            rotation: [0.0, 0.0],
+            velocity: Vec3::new(velocity[0], velocity[1], velocity[2]),
+            rotation: [rotation[0], super::commands::entity_pitch(rotation[1])],
             fall_distance: 0.0,
             payload_version: catalog.payload_version(slot),
-            payload_bytes: payload,
+            payload_bytes: Vec::new(),
             mount: None,
             attachment_lifetime: Default::default(),
         });

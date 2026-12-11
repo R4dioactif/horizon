@@ -431,6 +431,88 @@ fn load_chat_filter() -> Option<Box<dyn horizon_server_files::chat_guard::ChatGu
     loaded.guard
 }
 
+/// `server.toml`'s `[antidupe]`: none without the file or with anti-dupe off. Enabled but unable to
+/// run (the section doesn't parse, the ledger doesn't open, no loader) stops the start: running on
+/// without it would leave the server unguarded while its operator believes it guarded.
+fn load_provenance(world_dir: &Path) -> Result<Option<Arc<dyn horizon_core::provenance::Sink>>> {
+    load_provenance_from(Path::new("server.toml"), world_dir)
+}
+
+/// [`load_provenance`] from `file`. Only a missing file means no anti-dupe: one that can't be read
+/// (permissions, an I/O error, not UTF-8) may well enable it, so the start stops and says why.
+fn load_provenance_from(
+    file: &Path,
+    world_dir: &Path,
+) -> Result<Option<Arc<dyn horizon_core::provenance::Sink>>> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "Horizon antidupe: can't read {}: {e}. It may enable [antidupe], so the server \
+                 won't start without knowing; fix the file's permissions or contents",
+                file.display()
+            )
+            .into());
+        }
+    };
+    let loaded = horizon_core::provenance::load(&text, world_dir);
+    Ok(provenance_from(&text, loaded)?)
+}
+
+fn provenance_from(
+    text: &str,
+    loaded: horizon_core::provenance::Loaded,
+) -> std::result::Result<Option<Arc<dyn horizon_core::provenance::Sink>>, String> {
+    use horizon_core::provenance::Loaded;
+    let refuse = |why: String| {
+        Err(format!(
+            "Horizon antidupe: {why}. server.toml enables [antidupe] but it can't run, so the \
+             server won't start without it; fix the section, or set enabled = false to run \
+             without anti-dupe"
+        ))
+    };
+    match loaded {
+        Loaded::Disabled => Ok(None),
+        Loaded::Active(sink) => {
+            log::info!(
+                "Horizon antidupe: on ({}), observing item provenance",
+                antidupe_summary(text)
+            );
+            Ok(Some(sink))
+        }
+        Loaded::MissingLoader => {
+            let enabled = toml::from_str::<toml::Table>(text)
+                .ok()
+                .and_then(|table| table.get("antidupe")?.get("enabled")?.as_bool());
+            if enabled == Some(true) {
+                refuse("no loader is installed in this build".into())
+            } else {
+                Ok(None)
+            }
+        }
+        Loaded::Error(err) => refuse(err),
+        _ => Ok(None),
+    }
+}
+
+/// `[antidupe]`'s mode and tracking, as the start reports them (the defaults where unset).
+fn antidupe_summary(text: &str) -> String {
+    let table = toml::from_str::<toml::Table>(text).ok();
+    let section = table.as_ref().and_then(|table| table.get("antidupe"));
+    let value = |key: &str, default: &str| {
+        section
+            .and_then(|section| section.get(key)?.as_str())
+            .unwrap_or(default)
+            .to_owned()
+    };
+    format!(
+        "mode={}, track={}",
+        value("mode", "alert"),
+        value("track", "unstackable")
+    )
+}
+
 /// A server without the chat_guard mod is told at each start that nothing filters its chat.
 fn warn_removed_filter() {
     let text = std::fs::read_to_string("server.toml").unwrap_or_default();
@@ -468,26 +550,81 @@ fn chat_filter_warning(server_toml: &str, installed: impl Fn(&str) -> bool) -> O
     )
 }
 
-/// The server folder's mutes (docs/mutes.md). An unreadable file is logged, moved aside to
-/// `<file>.broken` so the next mute doesn't write over it, and read as empty.
-fn load_mutes() -> horizon_server_files::mutes::MuteList {
-    let mut mutes =
-        horizon_server_files::mutes::MuteList::new(horizon_server_files::mutes::MUTES_FILE);
-    if let Err(e) = mutes.load() {
-        let aside = mutes.file.with_extension("json.broken");
-        let kept = match std::fs::rename(&mutes.file, &aside) {
-            Ok(()) => format!("; kept as {}", aside.display()),
-            Err(_) => String::new(),
-        };
-        log(
-            "WARN",
-            &format!(
-                "Couldn't load {}: {e}{kept}; running with no mutes",
-                mutes.file.display()
-            ),
-        );
+/// Mutes and `/tempban` are the `punishments` server mod's now. What a server says at each start while
+/// it still has their data, which stays where it is for the mod to import: a mutes file that still holds
+/// a mute that hasn't ended (a file it can't read or parse counts; only a missing one is no file),
+/// whatever is installed, as the mod moves the file once its import has succeeded; and, without the
+/// mod, every temporary ban still running, whoever its free-form source names.
+fn removed_moderation_warning(
+    mutes_file: &std::path::Path,
+    bans: &BanList,
+    now: i64,
+    installed: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let mut found = Vec::new();
+    let held = old_mutes(mutes_file, now);
+    if let Some(held) = &held {
+        found.push(format!(
+            "chat-filter-mutes.json, with {held} (those players are not muted until the mod has imported it)"
+        ));
     }
-    mutes
+    if !installed("punishments") {
+        let timed = bans
+            .entries()
+            .iter()
+            .filter(|ban| ban.expires.is_some_and(|end| end > now))
+            .count();
+        if timed > 0 {
+            found.push(format!(
+                "{timed} temporary ban(s) in banned-players.json (they still hold and end on time)"
+            ));
+        }
+    }
+    // A running temporary ban may be another mod's (its source is free-form): only old mutes are
+    // certainly the old commands' data.
+    let advice = if installed("punishments") {
+        "the punishments mod hasn't imported the mutes yet (it moves the file once it has; see its log)"
+    } else if held.is_some() {
+        "install the punishments server mod from horizon-mods, which imports the old data"
+    } else {
+        "if these came from the old /tempban, install the punishments server mod from horizon-mods, \
+         which manages them"
+    };
+    (!found.is_empty()).then(|| {
+        format!(
+            "Mutes and /tempban are no longer built into Horizon: {advice} (docs/mutes.md). Left in place for it: {}",
+            found.join("; ")
+        )
+    })
+}
+
+/// How many mutes that haven't ended at `now` the old mutes file holds, in words; None without the
+/// file or with none left. A file it can't read is told with the error.
+fn old_mutes(mutes_file: &std::path::Path, now: i64) -> Option<String> {
+    let text = match std::fs::read_to_string(mutes_file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("mutes it can't read ({e})")),
+    };
+    let active = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|file| {
+            let mutes = file.get("mutes")?.as_array()?;
+            Some(
+                mutes
+                    .iter()
+                    .filter(|mute| match mute.get("until") {
+                        None | Some(serde_json::Value::Null) => true,
+                        Some(until) => until.as_i64().is_none_or(|until| now < until),
+                    })
+                    .count(),
+            )
+        });
+    match active {
+        Some(0) => None,
+        Some(count) => Some(format!("{count} mute(s) that haven't ended")),
+        None => Some("mutes it can't read".to_owned()),
+    }
 }
 
 /// `server.toml`'s `[combat]` (docs/pvp.md): `legacy = true` resolves melee hits by 1.8.9's rules. Off without
@@ -1556,6 +1693,8 @@ impl Game<'_> {
         self.native_lifecycle_open_started();
         // `finish_open_world` loads the data packs, which admits the reloadable registries (WorldLoader)
         // before the server listens or reports Ready.
+        let provenance = load_provenance(&world_dir)?;
+        prepared.save.set_provenance(provenance.is_some());
         self.finish_open_world(prepared)?;
         // Main.main's `access.saveDataTag`: the packs loaded, so their selection is the world's.
         if let Some(safe_mode) = safe_mode {
@@ -1787,8 +1926,16 @@ impl Game<'_> {
             }
             host.hub.set_anticheat(anticheat);
             host.hub.chat_filter = chat_filter;
+            host.hub.set_provenance(provenance);
             warn_removed_filter();
-            host.hub.mutes = Some(load_mutes());
+            if let Some(warning) = removed_moderation_warning(
+                std::path::Path::new("chat-filter-mutes.json"),
+                &lists.lock().unwrap().bans,
+                horizon_server_files::duration::now_millis(),
+                running,
+            ) {
+                log("WARN", &warning);
+            }
             // The viewed areas' chunk caps (arismoko/horizon#3716): server.toml's `max_viewed_*` settings.
             let (caps, clamped) = viewed::ViewedCaps::from_properties(|key| props.raw.get(key));
             if let Some(asked) = clamped {
@@ -1810,6 +1957,9 @@ impl Game<'_> {
                 .raw
                 .get(ADMIN_FEEDBACK_PROPERTY)
                 .is_none_or(|v| v.trim() != "false");
+        }
+        if self.provenance_on() {
+            self.refresh_provenance_commands();
         }
         log(
             "INFO",
@@ -1989,6 +2139,10 @@ impl Game<'_> {
                 }
             }
             let after = horizon_client::server_perf::spans::Stretch::start();
+            if let Some(host) = self.lan.as_mut() {
+                host.hub.drain_provenance_alerts();
+                host.hub.drain_provenance_reports(|line| log("INFO", line));
+            }
             if state.report.as_ref().is_some_and(report::Recording::done) {
                 self.finish_perf_capture(&mut state, StopReason::Normal);
             }
@@ -2168,13 +2322,11 @@ impl Game<'_> {
                 .loading_chunks(|g| super::game_mode::loads_chunks(rule, g.spectator()))
                 .next()
         });
-        if self.is_dedicated_server() {
-            self.streaming.radius = if guest.is_some() {
-                self.settings.render_distance
-            } else {
-                -1
-            };
-        }
+        self.streaming.radius = streaming_radius(
+            self.is_dedicated_server(),
+            guest.is_some(),
+            self.settings.render_distance,
+        );
         let spawn = self
             .spawn
             .map(|s| ((s.x.floor() as i32) >> 4, (s.z.floor() as i32) >> 4));
@@ -2478,35 +2630,6 @@ impl Game<'_> {
                     }
                     Ok(report::Command::Record { .. }) => {
                         log("INFO", "A performance report is already being recorded")
-                    }
-                }
-            }
-            // Horizon's mutes (game/administration/mutes.rs), as an operator's `/mute`.
-            // A mod that registers the root has it instead (`builtin_yields`).
-            command
-                if super::mutes::MUTE_COMMANDS.contains(&command)
-                    && !self.native_commands.builtin_yields(command) =>
-            {
-                let words: Vec<&str> = [command].into_iter().chain(rest).collect();
-                let replies =
-                    self.with_lan_lifted(|game, host| game.mute_command(host, &words, "Server"));
-                if let Some(replies) = replies {
-                    for reply in replies {
-                        self.console_reply(reply.text());
-                    }
-                }
-            }
-            // Horizon's temporary ban (game/administration/tempban.rs), as an operator's `/tempban`.
-            command
-                if super::tempban::TEMPBAN_COMMANDS.contains(&command)
-                    && !self.native_commands.builtin_yields(command) =>
-            {
-                let words: Vec<&str> = [command].into_iter().chain(rest).collect();
-                let replies =
-                    self.with_lan_lifted(|game, host| game.tempban_command(host, &words, "Server"));
-                if let Some(replies) = replies {
-                    for reply in replies {
-                        self.console_reply(reply.text());
                     }
                 }
             }
@@ -2895,11 +3018,31 @@ impl Game<'_> {
                 );
             }
         }
+        self.lan_recorder_stop();
         std::thread::sleep(Duration::from_millis(100));
         log("INFO", "Saving worlds");
+        // Held past the hub, which the save drops before the regions' last writes: the ledger is
+        // marked clean only after those, when the stop isn't a crash's. Every other end (a panic,
+        // a failed save) leaves it as after a crash, so the next start checks the world again.
+        let provenance = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.provenance_sink());
         let result = self.finish_server_save(crashed);
         if result.is_ok() {
             self.log_saved_levels();
+            if !crashed && let Some(sink) = provenance {
+                // A player whose latest file didn't land (in an autosave, at logout or now) has
+                // an older file than the ledger knows: the next start checks the world again.
+                if self.player_autosaves.unsaved_players() {
+                    log(
+                        "WARN",
+                        "Horizon antidupe: a player's file is not saved, so the ledger is not marked clean; the next start checks the world as after a crash",
+                    );
+                } else {
+                    sink.flush(horizon_core::provenance::Flush::Shutdown);
+                }
+            }
         }
         result
     }
@@ -3050,8 +3193,84 @@ impl Game<'_> {
     }
 }
 
+/// Streaming radius for a level ticked by a server: an empty dedicated server
+/// keeps no chunks around spawn (vanilla has no spawn ticket), while an
+/// integrated server and a populated dedicated server follow `render_distance`.
+fn streaming_radius(dedicated: bool, has_guest: bool, render_distance: i32) -> i32 {
+    if dedicated && !has_guest {
+        -1
+    } else {
+        render_distance
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// `[antidupe]` enabled but unable to run stops the start with the reason, where it used to
+    /// log one line and run without anti-dupe; off stays off, and on says its mode and tracking.
+    #[test]
+    fn antidupe_that_cannot_run_stops_the_start() {
+        use horizon_core::provenance::Loaded;
+        let broken = "[antidupe]\nenabled = true\nhistory_keep_days = 14\n";
+        let err = super::provenance_from(
+            broken,
+            Loaded::Error("unknown field `history_keep_days`".into()),
+        )
+        .err()
+        .expect("a broken [antidupe] stops the start");
+        assert!(err.contains("history_keep_days"), "{err}");
+        assert!(err.contains("enabled = false"), "{err}");
+        let err = super::provenance_from("[antidupe]\nenabled = true\n", Loaded::MissingLoader)
+            .err()
+            .expect("no loader stops the start");
+        assert!(err.contains("no loader"), "{err}");
+        assert!(matches!(
+            super::provenance_from("[antidupe]\nenabled = false\n", Loaded::Disabled),
+            Ok(None)
+        ));
+        assert!(matches!(
+            super::provenance_from("", Loaded::MissingLoader),
+            Ok(None)
+        ));
+        assert_eq!(
+            super::antidupe_summary(
+                "[antidupe]\nenabled = true\nmode = 'alert'\ntrack = 'valuables'\n"
+            ),
+            "mode=alert, track=valuables"
+        );
+        assert_eq!(
+            super::antidupe_summary("[antidupe]\nenabled = true\n"),
+            "mode=alert, track=unstackable"
+        );
+    }
+
+    /// A server.toml that can't be read stops the start, where it used to read as no file and
+    /// leave anti-dupe off; only a missing file does that.
+    #[test]
+    fn an_unreadable_server_toml_stops_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = dir.path().join("world");
+        let missing = dir.path().join("missing.toml");
+        assert!(matches!(
+            super::load_provenance_from(&missing, &world),
+            Ok(None)
+        ));
+        // Not UTF-8: the read fails with InvalidData.
+        let garbled = dir.path().join("garbled.toml");
+        std::fs::write(&garbled, b"[antidupe]\nenabled = true\n\xff\xfe\n").unwrap();
+        // A folder where the file goes: the read fails, whoever runs the test (root reads any file).
+        let folder = dir.path().join("folder.toml");
+        std::fs::create_dir(&folder).unwrap();
+        for file in [garbled, folder] {
+            let err = super::load_provenance_from(&file, &world)
+                .err()
+                .unwrap_or_else(|| panic!("{} was read as no file", file.display()))
+                .to_string();
+            assert!(err.contains("can't read"), "{err}");
+            assert!(!world.join("horizon-antidupe").exists(), "no ledger opened");
+        }
+    }
+
     /// Until the chat_guard mod is installed, every start says that chat is not filtered, with
     /// or without `[chat_filter]`; once it is, nothing is said.
     #[test]
@@ -3129,6 +3348,30 @@ mod tests {
         });
     }
 
+    #[test]
+    fn streaming_radius_follows_render_distance_on_integrated_and_populated_servers() {
+        assert_eq!(super::streaming_radius(true, false, 56), -1);
+        assert_eq!(super::streaming_radius(true, true, 56), 56);
+        assert_eq!(super::streaming_radius(false, true, 128), 128);
+        assert_eq!(super::streaming_radius(false, true, 56), 56);
+        assert_eq!(super::streaming_radius(false, false, 56), 56);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn integrated_server_streaming_radius_follows_view_distance_changes() {
+        use crate::game::execution_role::ExecutionRole;
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        game.options.dedicated = None;
+        game.options.execution_role = ExecutionRole::IntegratedServer;
+
+        for radius in [32, 8, 16] {
+            game.settings.render_distance = radius;
+            game.update_dedicated_streaming();
+            assert_eq!(game.streaming.radius, radius);
+        }
+    }
     #[test]
     #[ignore = "daily"]
     fn broadcast_console_destination_follows_role_not_launch_marker() {
@@ -3632,7 +3875,213 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A temporary ban (`/tempban`, a mod's) keeps the player out and says when it ends;
+    /// The warning follows the legacy file, not the mods installed: an installed `punishments`
+    /// that hasn't imported it yet (the mod moves the file once it has) still leaves players
+    /// unmuted, and a file with no active mute left needs nothing.
+    #[test]
+    fn old_mutes_are_reported_while_the_file_holds_active_ones_whatever_is_installed() {
+        use super::{BanList, removed_moderation_warning};
+        let dir = std::env::temp_dir().join(format!("horizon-mutes-left-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mutes = dir.join("chat-filter-mutes.json");
+        let bans = BanList::new(dir.join("banned-players.json"));
+        let now = horizon_server_files::duration::now_millis();
+        let punishments = |id: &str| id == "punishments";
+        let nothing = |_: &str| false;
+        fs::write(
+            &mutes,
+            r#"{"mutes":[{"uuid":"00000000-0000-0000-0000-000000000007","name":"Ann","until":null},
+                         {"uuid":"00000000-0000-0000-0000-000000000008","name":"Bo","until":1}]}"#,
+        )
+        .unwrap();
+        for installed in [&punishments as &dyn Fn(&str) -> bool, &nothing] {
+            let warning =
+                removed_moderation_warning(&mutes, &bans, now, installed).expect("warned");
+            assert!(warning.contains("chat-filter-mutes.json"), "{warning}");
+        }
+        fs::write(
+            &mutes,
+            r#"{"mutes":[{"uuid":"00000000-0000-0000-0000-000000000008","name":"Bo","until":1}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            removed_moderation_warning(&mutes, &bans, now, nothing),
+            None
+        );
+        // No file (moved away by the mod, or never written): nothing to say.
+        assert_eq!(
+            removed_moderation_warning(&dir.join("absent.json"), &bans, now, nothing),
+            None
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An old mutes file the server can't read is reported, with the error: only a missing file
+    /// means there are no old mutes.
+    #[test]
+    fn an_old_mutes_file_that_cant_be_read_is_reported() {
+        use super::{BanList, removed_moderation_warning};
+        let dir = std::env::temp_dir().join(format!("horizon-mutes-unread-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // A folder where the file should be: reading it fails, and not with `NotFound`.
+        let mutes = dir.join("chat-filter-mutes.json");
+        fs::create_dir_all(&mutes).unwrap();
+        let bans = BanList::new(dir.join("banned-players.json"));
+        let now = horizon_server_files::duration::now_millis();
+        let warning = removed_moderation_warning(&mutes, &bans, now, |_: &str| false)
+            .expect("an unreadable file warns");
+        assert!(warning.contains("can't read ("), "{warning}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn old_mutes_and_temporary_bans_are_reported_until_punishments_is_installed() {
+        use super::{BanEntry, BanList, NameAndId, removed_moderation_warning};
+        let dir = std::env::temp_dir().join(format!("horizon-moved-bans-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mutes = dir.join("chat-filter-mutes.json");
+        let mut bans = BanList::new(dir.join("banned-players.json"));
+        let now = 1_800_000_000_000;
+        let mut ban = |id: u128, by: &str, expires: Option<i64>| {
+            let user = NameAndId {
+                id,
+                name: format!("p{id}"),
+            };
+            bans.add(BanEntry::new(user, Some(by.into()), expires, None));
+        };
+        // Neither a permanent ban nor an ended one is old data.
+        ban(1, "Alex", None);
+        ban(2, "Alex", Some(now - 1));
+        let installed = |id: &str| id == "chat_guard";
+        assert_eq!(
+            removed_moderation_warning(&mutes, &bans, now, installed),
+            None
+        );
+
+        fs::write(&mutes, r#"{"mutes":[{"uuid":"00000000-0000-0000-0000-000000000007","name":"Ann","until":null}]}"#).unwrap();
+        let warning = removed_moderation_warning(&mutes, &bans, now, installed).unwrap();
+        assert!(warning.contains("punishments"), "{warning}");
+        assert!(warning.contains("chat-filter-mutes.json"), "{warning}");
+        assert!(warning.contains(". Left in place for it: "), "{warning}");
+        assert!(!warning.contains("temporary ban"), "{warning}");
+
+        bans.add(BanEntry::new(
+            NameAndId {
+                id: 4,
+                name: "p4".into(),
+            },
+            Some("Server".into()),
+            Some(now + 60_000),
+            None,
+        ));
+        let warning = removed_moderation_warning(&mutes, &bans, now, installed).unwrap();
+        assert!(warning.contains("1 temporary ban(s)"), "{warning}");
+        // With the mod the bans are its own to read; the mutes it hasn't imported are still told.
+        let installed = |id: &str| id == "punishments";
+        let warning = removed_moderation_warning(&mutes, &bans, now, installed).unwrap();
+        assert!(!warning.contains("temporary ban"), "{warning}");
+        // The data stays for the mod to import.
+        assert!(mutes.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every temporary ban still running is told, whoever its free-form source names: a ban naming
+    /// an installed mod may be the old `/tempban`'s all the same.
+    #[test]
+    fn every_running_temporary_ban_is_told_whatever_its_source_names() {
+        use super::{BanEntry, BanList, NameAndId, removed_moderation_warning};
+        let dir = std::env::temp_dir().join(format!("horizon-any-source-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut bans = BanList::new(dir.join("banned-players.json"));
+        let now = 1_800_000_000_000;
+        bans.add(BanEntry::new(
+            NameAndId {
+                id: 5,
+                name: "p5".into(),
+            },
+            Some("chat_guard".into()),
+            Some(now + 60_000),
+            None,
+        ));
+        let installed = |id: &str| id == "chat_guard";
+        let warning =
+            removed_moderation_warning(&dir.join("chat-filter-mutes.json"), &bans, now, installed)
+                .expect("warned");
+        assert!(warning.contains("1 temporary ban(s)"), "{warning}");
+        // Such a ban may be another mod's: the advice is for the old `/tempban`'s.
+        assert!(
+            warning.contains("if these came from the old /tempban, install the punishments"),
+            "{warning}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A temporary ban the old `/tempban` wrote (a vanilla entry with `expires`) holds after a
+    /// restart, read back from `banned-players.json` with no mod, and one whose end has passed
+    /// doesn't.
+    #[test]
+    fn a_legacy_temporary_ban_holds_after_a_restart_and_then_ends() {
+        use super::{BanList, Lists, NameAndId};
+        use horizon_server_files::duration::now_millis;
+        use horizon_server_files::user_lists::format_date;
+        let dir =
+            std::env::temp_dir().join(format!("horizon-legacy-tempban-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // The file keeps whole seconds; an hour either side of now leaves the clock no say.
+        let now = now_millis() / 1000 * 1000;
+        let entry = |id: u8, name: &str, end: i64| {
+            format!(
+                r#"{{"uuid":"00000000-0000-0000-0000-00000000000{id}","name":"{name}","created":"{}","source":"Op","expires":"{}","reason":"griefing"}}"#,
+                format_date(now - 7_200_000),
+                format_date(end)
+            )
+        };
+        fs::write(
+            dir.join("banned-players.json"),
+            format!(
+                "[{},{}]",
+                entry(1, "Steve", now + 3_600_000),
+                entry(2, "Alex", now - 3_600_000)
+            ),
+        )
+        .unwrap();
+        // The restart: a fresh list loads the file.
+        let mut lists = Lists {
+            ops: super::OpList::new(dir.join("ops.json")),
+            white: super::WhiteList::new(dir.join("whitelist.json")),
+            bans: BanList::new(dir.join("banned-players.json")),
+            ip_bans: super::IpBanList::new(dir.join("banned-ips.json")),
+            use_whitelist: false,
+            enforce_whitelist: false,
+            op_level: 4,
+            player_idle_timeout: 0,
+            stop: false,
+            autosave: true,
+            whitelist_bypass: Vec::new(),
+        };
+        lists.bans.load().unwrap();
+        let address: std::net::SocketAddr = "127.0.0.1:25565".parse().unwrap();
+        let steve = NameAndId {
+            id: 1,
+            name: "Steve".into(),
+        };
+        assert!(
+            lists.can_login(address, &steve).is_some(),
+            "held after the restart"
+        );
+        let alex = NameAndId {
+            id: 2,
+            name: "Alex".into(),
+        };
+        assert!(lists.can_login(address, &alex).is_none(), "ended on time");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A temporary ban (a mod's `player_ban_until`) keeps the player out and says when it ends;
     /// once it has ended, or after `/pardon`, they come in.
     #[test]
     fn a_temporarily_banned_player_is_refused_with_the_end_until_it_has_passed() {

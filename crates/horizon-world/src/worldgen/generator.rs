@@ -3563,6 +3563,8 @@ impl GeneratorWorker {
 #[cfg(test)]
 mod mod_density_tests;
 #[cfg(test)]
+mod mod_feature_tests;
+#[cfg(test)]
 mod region_tests;
 #[cfg(test)]
 mod tests {

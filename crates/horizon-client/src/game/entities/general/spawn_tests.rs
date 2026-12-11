@@ -178,6 +178,7 @@ fn a_spawned_general_entity_joins_and_ticks_with_its_motion() {
         );
         // The handle resolves the row it names.
         assert_eq!(game.entity_position(hull), Some([0.5, 64.0, 0.25]));
+        assert_eq!(game.entity_rotation(hull), Some([135.0, 90.0]));
         tick(game);
         tick(game);
         assert_eq!(*heard.ticks.lock().unwrap(), [(hull.id(), 0), (hull.id(), 0)]);

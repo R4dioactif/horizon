@@ -36,11 +36,15 @@ fn a_shaped_recipe_vanillas_codec_refuses_is_skipped_not_read() {
 
 #[test]
 fn a_refused_pattern_gets_vanillas_message_for_its_first_fault() {
-    let rows = |rows: &[&str]| -> Vec<Vec<char>> { rows.iter().map(|r| r.chars().collect()).collect() };
+    let rows =
+        |rows: &[&str]| -> Vec<Vec<char>> { rows.iter().map(|r| r.chars().collect()).collect() };
     // Vanilla's codec walks the rows in order: `AB` breaks the width before `AAAA` breaks the limit.
     assert_eq!(
         pattern_error(&rows(&["A", "AB", "AAAA"])),
         Some("Invalid pattern: each row must be the same width")
     );
-    assert_eq!(pattern_error(&rows(&[])), Some("Invalid pattern: empty pattern not allowed"));
+    assert_eq!(
+        pattern_error(&rows(&[])),
+        Some("Invalid pattern: empty pattern not allowed")
+    );
 }

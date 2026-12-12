@@ -48,6 +48,10 @@ pub struct Block {
     pub block_set_type: Option<SetType>,
     #[serde(default)]
     pub wood_type: Option<String>,
+    /// A `DropExperienceBlock`'s `xpRange`, `[min, max]`; None for any other block, or facts
+    /// exported before it was.
+    #[serde(default)]
+    pub xp_range: Option<[i32; 2]>,
     pub states: BTreeMap<String, State>,
 }
 
@@ -479,8 +483,15 @@ impl Facts {
                 }
                 _ => 0,
             };
+            // A template's experience comes with it (`BreakExperience`): the same range, or, with
+            // the block's own unknown, none at all, rather than an ore's it may not drop.
+            let xp = match block.xp_range {
+                Some(range) => v.xp_range == Some(range),
+                None => v.xp_range.is_none_or(|[_, max]| max == 0),
+            };
             let score = shared
                 + shapes * 1000
+                + xp as i64 * 500
                 + (td.sound == ours.sound) as i64 * 100
                 + same_set * 10
                 + (block.wood_type.is_some() && block.wood_type == v.wood_type) as i64 * 20
@@ -540,6 +551,12 @@ impl Facts {
                     None => differences.push("sounds: no vanilla block has them".into()),
                 }
             }
+        }
+        if let Some([min, max]) = block.xp_range
+            && t.xp_range != block.xp_range
+        {
+            let [a, b] = t.xp_range.unwrap_or([0, 0]);
+            differences.push(format!("experience {min}-{max} (template {a}-{b})"));
         }
         if (block.speed_factor, block.jump_factor) != (t.speed_factor, t.jump_factor) {
             differences.push(format!(
@@ -1187,6 +1204,65 @@ mod tests {
         );
         // A name the content format cannot spell is still left out.
         assert_eq!(facts.template("m:bad", &any), None);
+    }
+
+    /// A template's experience now comes with it, so an ore's template matches its `xpRange`
+    /// (coal 0-2, iron 0, diamond 3-7), whatever else scores; with the range unknown (facts
+    /// exported before it was), a template dropping none.
+    #[test]
+    fn an_ores_template_matches_its_experience() {
+        let cube = json!([[0, 0, 0, 1, 1, 1]]);
+        let ore = ["net.minecraft.world.level.block.DropExperienceBlock"];
+        let ore_block = |xp: Option<[i32; 2]>, hardness: f32, own: bool| {
+            let class: Vec<&str> = if own {
+                vec!["m.Ore", ore[0]]
+            } else {
+                vec![ore[0]]
+            };
+            let mut b = block(
+                &class,
+                json!({}),
+                json!({"": state(hardness, "stone", cube.clone())}),
+            );
+            if let Some(xp) = xp {
+                b["xp_range"] = json!(xp);
+            }
+            b
+        };
+        let facts: Facts = serde_json::from_value(json!({
+            "blocks": {
+                // Coal shares every other fact with the mod ores; only the experience differs.
+                "minecraft:coal_ore": ore_block(Some([0, 2]), 3.0, false),
+                "minecraft:iron_ore": ore_block(Some([0, 0]), 2.0, false),
+                "minecraft:diamond_ore": ore_block(Some([3, 7]), 2.0, false),
+                "m:plain_ore": ore_block(Some([0, 0]), 3.0, true),
+                "m:gem_ore": ore_block(Some([3, 7]), 3.0, true),
+                "m:old_facts_ore": ore_block(None, 3.0, true),
+            },
+            "items": {}
+        }))
+        .unwrap();
+        let any = |_: &str| true;
+        let pick = |id: &str| facts.template(id, &any).unwrap().template;
+        assert_eq!(pick("m:plain_ore"), "minecraft:iron_ore");
+        assert_eq!(pick("m:gem_ore"), "minecraft:diamond_ore");
+        assert_eq!(pick("m:old_facts_ore"), "minecraft:iron_ore");
+        // Only a block with nothing of its range to pick from says so.
+        let facts_without_diamond: Facts = serde_json::from_value(json!({
+            "blocks": {
+                "minecraft:coal_ore": ore_block(Some([0, 2]), 3.0, false),
+                "m:gem_ore": ore_block(Some([3, 7]), 3.0, true),
+            },
+            "items": {}
+        }))
+        .unwrap();
+        let gem = facts_without_diamond.template("m:gem_ore", &any).unwrap();
+        assert!(
+            gem.differences
+                .contains(&"experience 3-7 (template 0-2)".to_owned()),
+            "{:?}",
+            gem.differences
+        );
     }
 
     #[test]

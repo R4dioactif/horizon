@@ -1834,8 +1834,9 @@ pub(super) mod tests {
     }
 
     /// A block part's `destroy_progress` answer replaces the dig's progress, read from the
-    /// state's properties (#21830); a negative answer never breaks the block; a state the part
-    /// leaves unanswered and a block without a part keep vanilla's rule.
+    /// state's properties (#21830); a negative answer never breaks the block; a part scaling the
+    /// vanilla answer it is told halves it; a state the part leaves unanswered and a block
+    /// without a part keep vanilla's rule.
     #[test]
     #[ignore = "daily"]
     fn a_block_part_answers_the_digs_progress_from_the_state() {
@@ -1870,6 +1871,12 @@ pub(super) mod tests {
                 (lit("true"), 1.0_f32, "lit furnace: the part's answer"),
                 (lit("false"), 1.0 / 3.5 / 100.0, "unlit furnace: unanswered, vanilla's"),
                 (registry.default_state("minecraft:stone").unwrap(), 0.0, "stone: negative is 0"),
+                // Dirt by hand: 1 / 0.5 / 30 vanilla, halved by the part.
+                (
+                    registry.default_state("minecraft:dirt").unwrap(),
+                    1.0 / 0.5 / 30.0 * 0.5,
+                    "dirt: half the vanilla answer the part is told",
+                ),
                 (
                     registry.default_state("minecraft:cobblestone").unwrap(),
                     1.0 / 2.0 / 100.0,

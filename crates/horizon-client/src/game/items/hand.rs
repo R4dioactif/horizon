@@ -558,19 +558,29 @@ impl Game<'_> {
     /// end asks the mods' `native_player_break_speed`. Every dig's progress comes from
     /// here: single player's, a host's for each guest, a remote client's own. A block's
     /// part may answer first (`native_destroy_progress`), as a block overriding
-    /// `getDestroyProgress` replaces the whole rule.
+    /// `getDestroyProgress` replaces the whole rule; it is told vanilla's answer, the
+    /// override's `super.getDestroyProgress(...)`.
     pub(super) fn destroy_progress(&mut self, pos: [i32; 3]) -> f32 {
         let state = self.world.block(pos[0], pos[1], pos[2]);
+        let vanilla = self.vanilla_destroy_progress(pos, state);
+        if !crate::game::api_values::block_state::block_listens(mod_api::HookId::DestroyProgress, state) {
+            return vanilla;
+        }
         let mut answered = None;
         let player = self.own_entity_id() as u32;
-        self.native_destroy_progress(player, pos, state, &mut answered);
-        if let Some(progress) = answered {
-            return if progress.is_finite() {
-                progress.max(0.0)
-            } else {
-                0.0
-            };
+        self.native_destroy_progress(player, pos, state, vanilla, &mut answered);
+        match answered {
+            Some(progress) if progress.is_finite() => progress.max(0.0),
+            Some(_) => 0.0,
+            None => vanilla,
         }
+    }
+    /// `BlockBehaviour.getDestroyProgress`'s own rule, before any block part.
+    fn vanilla_destroy_progress(
+        &mut self,
+        pos: [i32; 3],
+        state: horizon_world::registry::BlockStateId,
+    ) -> f32 {
         let facts = self.res.facts().get(state);
         if facts.hardness == -1.0 {
             return 0.0;

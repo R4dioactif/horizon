@@ -1,6 +1,7 @@
 /// Install parts that answer a dig's progress: a lit furnace breaks in one tick and an unlit
 /// one is left to vanilla (an answer that depends on the state's properties), and stone gets a
-/// negative answer, which counts as never breaking.
+/// negative answer, which counts as never breaking; dirt digs at half vanilla's speed, scaling
+/// the answer the part is told (a Java override's `super.getDestroyProgress(...) * 0.5`).
 pub fn destroy_progress_game_thread() {
     struct LitBreaksAtOnce;
     #[mod_api::horizon_part]
@@ -24,6 +25,13 @@ pub fn destroy_progress_game_thread() {
             Some(-2.0)
         }
     }
+    struct HalfSpeed;
+    #[mod_api::horizon_part]
+    impl BlockPart for HalfSpeed {
+        fn destroy_progress(&self, _: HostSide<'_>, event: &mut DestroyProgressEvent) -> Option<f32> {
+            Some(event.vanilla * 0.5)
+        }
+    }
     struct ProgressMod;
     #[mod_api::__subscriptions]
     impl Hooks for ProgressMod {
@@ -32,6 +40,8 @@ pub fn destroy_progress_game_thread() {
             r.block_part(furnace, LitBreaksAtOnce);
             let stone = r.block_key("minecraft:stone");
             r.block_part(stone, Negative);
+            let dirt = r.block_key("minecraft:dirt");
+            r.block_part(dirt, HalfSpeed);
         }
     }
     let mods: crate::Mods = vec![ModEntry::new("progress_test", Box::new(ProgressMod))].into();

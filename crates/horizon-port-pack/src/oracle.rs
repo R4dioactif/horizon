@@ -552,7 +552,16 @@ impl Facts {
                 }
             }
         }
-        if let Some([min, max]) = block.xp_range
+        if block.xp_range.is_none()
+            && block
+                .class
+                .iter()
+                .any(|c| c.ends_with(".DropExperienceBlock"))
+        {
+            differences.push(
+                "experience unknown (facts exported before xp_range: re-export the oracle)".into(),
+            );
+        } else if let Some([min, max]) = block.xp_range
             && t.xp_range != block.xp_range
         {
             let [a, b] = t.xp_range.unwrap_or([0, 0]);
@@ -602,11 +611,13 @@ impl Facts {
         }
     }
 
-    /// A vanilla block whose default state has these sounds.
+    /// A vanilla block whose default state has these sounds. Only a block with an item counts:
+    /// air and the other technical blocks keep `BlockBehaviour`'s default stone sound, and a
+    /// declaration naming `minecraft:air` for its sounds is no block a player would know.
     fn sound_block(&self, sound: &Value, allowed: &dyn Fn(&str) -> bool) -> Option<&str> {
         self.blocks
             .iter()
-            .filter(|(n, _)| n.starts_with("minecraft:") && allowed(n))
+            .filter(|(n, b)| n.starts_with("minecraft:") && b.item != "minecraft:air" && allowed(n))
             .find(|(_, b)| b.default_state().is_some_and(|s| &s.sound == sound))
             .map(|(n, _)| n.as_str())
     }
@@ -1247,6 +1258,15 @@ mod tests {
         assert_eq!(pick("m:plain_ore"), "minecraft:iron_ore");
         assert_eq!(pick("m:gem_ore"), "minecraft:diamond_ore");
         assert_eq!(pick("m:old_facts_ore"), "minecraft:iron_ore");
+        // Facts with no range say so, rather than trust a template's experience.
+        assert!(
+            facts
+                .template("m:old_facts_ore", &any)
+                .unwrap()
+                .differences
+                .iter()
+                .any(|d| d.starts_with("experience unknown")),
+        );
         // Only a block with nothing of its range to pick from says so.
         let facts_without_diamond: Facts = serde_json::from_value(json!({
             "blocks": {
@@ -1256,6 +1276,31 @@ mod tests {
             "items": {}
         }))
         .unwrap();
+        // A stone-sounding ore whose range only a nether ore has: the template's sounds differ,
+        // and the declaration takes stone's, not air's (air keeps the default stone sound, and
+        // sorts first).
+        let mut air = block(
+            &["net.minecraft.world.level.block.AirBlock"],
+            json!({}),
+            json!({"": state(0.0, "stone", json!([]))}),
+        );
+        air["item"] = json!("minecraft:air");
+        let mut nether = ore_block(Some([0, 1]), 3.0, false);
+        nether["states"][""]["sound"] = json!({"break": "nether_ore"});
+        let sounds: Facts = serde_json::from_value(json!({
+            "blocks": {
+                "minecraft:air": air,
+                "minecraft:nether_gold_ore": nether,
+                "minecraft:stone": block(&["net.minecraft.world.level.block.Block"], json!({}),
+                    json!({"": state(1.5, "stone", cube.clone())})),
+                "m:low_ore": ore_block(Some([0, 1]), 3.0, true),
+            },
+            "items": {}
+        }))
+        .unwrap();
+        let low = sounds.template("m:low_ore", &any).unwrap();
+        assert_eq!(low.template, "minecraft:nether_gold_ore");
+        assert_eq!(low.properties["sounds"], json!("minecraft:stone"));
         let gem = facts_without_diamond.template("m:gem_ore", &any).unwrap();
         assert!(
             gem.differences

@@ -112,11 +112,15 @@ pub trait FeatureContext {
     /// Whether this world lets the feature write at `pos`. A [`set_block`](Self::set_block)
     /// outside it is skipped anyway; asking first saves building a state for nothing.
     fn ensure_can_write(&mut self, pos: [i32; 3]) -> bool;
-    /// Write `state` at `pos` with `flags`. `true` means the world accepted the write, as vanilla's
-    /// `setBlock` answers, not that the block changed: a write of the block already there, or
-    /// into a chunk that is already complete, still answers `true`. `false` means `pos` is
-    /// outside what this world lets the feature write (see
-    /// [`ensure_can_write`](Self::ensure_can_write)), or the feature has failed. The flags reach
+    /// Write `state` at `pos` with `flags`, answering as vanilla's `setBlock` does in the world
+    /// the feature places in. During worldgen (`WorldGenRegion`) `true` means the write was
+    /// accepted, not that the block changed: a write of the block already there, or into a chunk
+    /// that is already complete, still answers `true`, and `false` means `pos` is outside what
+    /// this world lets the feature write (see [`ensure_can_write`](Self::ensure_can_write)). In
+    /// the live world (a feature placed by a command or a mod at runtime, as `Level.setBlock`)
+    /// `true` means the block changed: a write of the block already there, or at an unloaded or
+    /// out-of-bounds position, answers `false`. Either way `false` once the feature has failed.
+    /// The flags reach
     /// the world as given, as vanilla's `setBlock` takes them: most features write with
     /// `NEIGHBORS | CLIENTS`, some with `CLIENTS` alone or
     /// `INVISIBLE | SKIP_BLOCK_ENTITY_SIDE_EFFECTS`.

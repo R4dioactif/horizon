@@ -110,7 +110,10 @@ Writes reach the chunks being decorated: the centre chunk and the ring around it
 `WorldGenRegion`. `set_block` hands your flags to the world unchanged, as Java's `setBlock` does:
 most vanilla features write with `NEIGHBORS | CLIENTS`, while a few use `CLIENTS` alone or
 `INVISIBLE | SKIP_BLOCK_ENTITY_SIDE_EFFECTS`, and a port can keep whichever the original used.
-`set_block`'s `true` says the write was accepted, as Java's does, not that the block changed.
+During worldgen, `set_block`'s `true` says the write was accepted, as Java's does, not that the
+block changed. A feature placed in the live world (by a command or a mod at runtime) answers as
+Java's `Level.setBlock` does instead: `true` only when the block changed, so writing the block
+already there, or at an unloaded position, answers `false`.
 
 Two answers are ordinary and don't end anything: a `set_block` outside the writable area answers
 `false`, and a read the world can't answer here (a reserved one, or `block_in_tag` with no tags to

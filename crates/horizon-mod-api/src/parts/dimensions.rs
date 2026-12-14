@@ -17,6 +17,7 @@ impl PartRegistrar {
         for dimension in &self.dimensions {
             let generator = &dimension.settings.generator;
             if generator != mod_vocab::__private::NOISE_GENERATOR
+                && generator != mod_vocab::__private::FLAT_GENERATOR
                 && !self.chunk_generators.iter().any(|g| *g.id == **generator)
             {
                 self.refused.push(format!(
@@ -126,7 +127,9 @@ impl DimensionsRegistrar for PartRegistrar {
                  digits and _ . - with / between segments, none empty, `.` or `..`",
                 self.mod_id
             ))
-        } else if id == mod_vocab::__private::NOISE_GENERATOR {
+        } else if id == mod_vocab::__private::NOISE_GENERATOR
+            || id == mod_vocab::__private::FLAT_GENERATOR
+        {
             Some(format!(
                 "{} registered chunk generator {id}, which is the game's own",
                 self.mod_id

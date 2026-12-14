@@ -1754,10 +1754,7 @@ still go on each event or registrar.
   template's `canSurvive` asks, so it is refused elsewhere and pops off when its ground changes.
   `can_sustain_plant(dimension, state, ground, ground_pos, sustains)` is the soil's half of that question, asked
   before the plant's `may_place_on`: an answer there is the plant's. Answer only for your own blocks and leave the
-  answer empty otherwise, with one exception: a `can_survive` part may narrow a vanilla block's rule, answering
-  `Some(false)` where its own condition fails and `None` everywhere else (never `Some(true)`, which would widen it);
-  "fire needs air" is a part on `minecraft:fire` and `minecraft:soul_fire`. The first part returning `Some` wins.
-  The level is read-only. All three run on every shape update of such a block: keep them
+  answer empty otherwise; the level is read-only. All three run on every shape update of such a block: keep them
   short. `can_survive_v2`, `may_place_on_v2` and `can_sustain_plant_v2` are the same three questions in world
   generation: a feature placing a block reads the server's tables instead of a level, and asks the soil before the
   plant as the live game does.

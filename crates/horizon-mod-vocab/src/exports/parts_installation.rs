@@ -6,5 +6,5 @@ mod __private {
     pub use crate::parts::{RegistrationAccess, RegistrationKeyKind};
     pub use crate::parts::{owned_declaration_id, owns_namespace, qualified};
     pub use crate::runtime::entered_registration;
-    pub use crate::world::dimension::{FLAT_GENERATOR, NOISE_GENERATOR};
+    pub use crate::world::dimension::NOISE_GENERATOR;
 }

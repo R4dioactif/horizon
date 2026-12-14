@@ -1960,7 +1960,8 @@ pub(super) mod tests {
     /// A block part's `destroy_progress` answer replaces the dig's progress, read from the
     /// state's properties (#21830); a negative answer never breaks the block; a part scaling the
     /// vanilla answer it is told halves it; a state the part leaves unanswered and a block
-    /// without a part keep vanilla's rule.
+    /// without a part keep vanilla's rule; and an answer on an unbreakable block (hardness
+    /// -1) breaks it on the dig tick, where an unanswered one only counts ticks.
     #[test]
     #[ignore = "daily"]
     fn a_block_part_answers_the_digs_progress_from_the_state() {
@@ -2006,10 +2007,56 @@ pub(super) mod tests {
                     1.0 / 2.0 / 100.0,
                     "cobblestone: no part, vanilla's",
                 ),
+                (
+                    registry.default_state("minecraft:bedrock").unwrap(),
+                    1.0,
+                    "bedrock (hardness -1): the part's answer",
+                ),
+                (
+                    registry.default_state("minecraft:barrier").unwrap(),
+                    0.0,
+                    "barrier (hardness -1, no part): vanilla's 0",
+                ),
             ] {
                 game.world.set(pos[0], pos[1], pos[2], state).unwrap();
                 assert_eq!(game.destroy_progress(pos), progress, "{what}");
             }
+            // The dig tick itself: an answered unbreakable block breaks at once, an
+            // unanswered one keeps counting ticks and stays.
+            let hit = |pos: [i32; 3]| crate::game::Hit {
+                inside: false,
+                pos,
+                face: [0, 1, 0],
+                point: [f64::from(pos[0]) + 0.5, f64::from(pos[1]) + 1.0, f64::from(pos[2]) + 0.5],
+            };
+            game.left = true;
+            let bedrock = registry.default_state("minecraft:bedrock").unwrap();
+            game.world.set(pos[0], pos[1], pos[2], bedrock).unwrap();
+            game.forced_hit = Some(hit(pos));
+            game.tick_mining().unwrap();
+            game.forced_hit = None;
+            assert_ne!(
+                game.world.block(pos[0], pos[1], pos[2]),
+                bedrock,
+                "bedrock: the part's answer breaks it on the dig tick"
+            );
+            let barrier = registry.default_state("minecraft:barrier").unwrap();
+            game.world.set(pos[0], pos[1], pos[2], barrier).unwrap();
+            game.mining = None;
+            game.destroy_delay = 0;
+            game.forced_hit = Some(hit(pos));
+            game.tick_mining().unwrap();
+            game.forced_hit = None;
+            assert_eq!(
+                game.world.block(pos[0], pos[1], pos[2]),
+                barrier,
+                "barrier: unanswered, the dig tick does not break it"
+            );
+            assert_eq!(
+                game.mining.as_ref().map(|m| m.ticks),
+                Some(1),
+                "barrier: its destroy tick is still counted"
+            );
         });
     }
 

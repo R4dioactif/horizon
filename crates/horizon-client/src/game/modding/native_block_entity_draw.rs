@@ -605,14 +605,18 @@ impl BlockEntityDraw {
     /// The vertices from `start` on are full bright with no directional shading when unlit is on
     /// (`native_draw_unlit`), as vanilla's `eyes` render type draws (`EMISSIVE`,
     /// `NO_CARDINAL_LIGHTING`): full light, and a normal the shader shades by is dropped, so the
-    /// colour is the tint alone. A face's back-culling mark (a small `w`) stays.
+    /// colour is the tint alone. A face's back-culling mark stays: a baked one (a small `w`) as
+    /// it is, and a shaded culled face (`SHADED_CULL_W`: the decorated pot, the bat) becomes the
+    /// baked `CULL_BACK`, which culls without shading.
     fn unlit_from(&mut self, start: usize) {
         if !self.unlit {
             return;
         }
         for v in self.vertices.iter_mut().skip(start) {
             v.light = horizon_client::mobs::render::FULL_BRIGHT;
-            if v.normal[3].unsigned_abs() >= 64 {
+            if v.normal[3] == horizon_client::mesher::SHADED_CULL_W {
+                v.normal = horizon_client::mesher::CULL_BACK;
+            } else if v.normal[3].unsigned_abs() >= 64 {
                 v.normal = [0; 4];
             }
         }
@@ -1733,6 +1737,7 @@ mod tests {
         draw.vertices.push(vertex([0, 127, 0, 127]));
         draw.vertices.push(vertex([127, 0, 0, -127]));
         draw.vertices.push(vertex([0, 0, 0, 1]));
+        draw.vertices.push(vertex([127, 0, 0, -126]));
         draw.unlit_from(1);
         let before = draw.vertices[0];
         assert!(
@@ -1747,6 +1752,10 @@ mod tests {
         assert!(
             unlit(&draw.vertices[3], [0, 0, 0, 1]),
             "the cull mark stays"
+        );
+        assert!(
+            unlit(&draw.vertices[4], [0, 0, 0, 1]),
+            "a shaded culled face keeps its culling, unshaded"
         );
 
         draw.prepared = true;

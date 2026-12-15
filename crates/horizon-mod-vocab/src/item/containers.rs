@@ -223,10 +223,11 @@ impl ModContainer {
     pub const MAX_SLOTS: usize = 256;
 }
 /// The fluid tanks of a mod block's block entity, in the container's shape:
-/// each tank's capacity in millibuckets, the tanks each face reaches, and
-/// the tanks a fill may reach and a drain may take. The tanks' contents are
-/// not here: they live in the entity's saved compound, under `fluids`, so
-/// they survive restarts and the block's own tick reads them.
+/// each tank's capacity in millibuckets, the fluid ids each tank takes, the
+/// tanks each face reaches, and the tanks a fill may reach and a drain may
+/// take. The tanks' contents are not here: they live in the entity's saved
+/// compound, under `fluids`, so they survive restarts and the block's own tick
+/// reads them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -238,6 +239,13 @@ pub struct ModFluidTanks {
     pub inputs: Vec<usize>,
     /// The tanks a drain may take from (`canTakeItemThroughFace`).
     pub outputs: Vec<usize>,
+    /// Each tank's accepted fluid ids (`namespace:path`, or a bare vanilla id),
+    /// in tank order. A tank with an empty list, or with no entry here, takes
+    /// any fluid the block's tanks take: one without components, including an
+    /// unresolved saved identity moved between tanks. A non-empty list limits
+    /// the tank to the fluids it names, so any other fluid answers capacity 0
+    /// and inserts nothing. Contents already in the tank stay drainable.
+    pub filters: Vec<Vec<String>>,
 }
 /// The energy buffer of a mod block's block entity (NeoForge's
 /// `SimpleEnergyHandler`): its capacity, the most one insert and one extract

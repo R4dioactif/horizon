@@ -12,9 +12,15 @@ Use `resource.to_stack(amount)` to create a `FluidStack`, and
 `FluidResource::of(&stack)` to obtain its resource identity. A tank accepts fluid
 when empty or when its contents match both the fluid and components.
 
+`ModFluidTanks::filters` is parallel to `tanks`: a non-empty list at a tank's
+index names the fluid ids (`namespace:path`, or a bare vanilla id) that tank
+takes. Other fluids answer capacity 0, are not valid, and insert nothing. An
+empty list, or no entry for that tank, accepts any fluid its tanks otherwise
+take. Contents already in a tank stay drainable when a filter stops naming them.
+
 | Game provider | Rules |
 | --- | --- |
-| Mod block tanks (`r.block_fluids(&block, tanks)` with `ModFluidTanks`) | Access depends on side. Saved tanks reject fluids with components. |
+| Mod block tanks (`r.block_fluids(&block, tanks)` with `ModFluidTanks`) | Access depends on side. Saved tanks reject fluids with components. A tank's `filters` list, when non-empty, limits it to the fluid ids it names. |
 | Water cauldron | One bucket in three levels; insertion and extraction use whole levels. |
 | Lava cauldron | One bucket, inserted or extracted whole. |
 | Registered cauldron content | Uses the whole levels specified through `register_cauldron_fluid_content`. |

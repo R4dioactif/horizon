@@ -86,6 +86,46 @@ fn side_tanks(tanks: &ModFluidTanks, side: Option<Direction>) -> impl Iterator<I
     })
 }
 
+/// The real tank `tank` of those `side` reaches that a fill of `fluid` may go into: an input
+/// tank whose filter (`ModFluidTanks::filters`) is empty or names `fluid`. None otherwise.
+fn fillable_tank(
+    tanks: &ModFluidTanks,
+    side: Option<Direction>,
+    tank: usize,
+    fluid: &FluidStack,
+) -> Option<usize> {
+    let real = side_tanks(tanks, side)
+        .nth(tank)
+        .filter(|real| tanks.inputs.contains(real))?;
+    let Some(filter) = tanks.filters.get(real).filter(|filter| !filter.is_empty()) else {
+        return Some(real);
+    };
+    let named = |id: &str| {
+        filter.iter().any(|allowed| {
+            allowed == id
+                || (!allowed.contains(':')
+                    && id.strip_prefix("minecraft:") == Some(allowed.as_str()))
+        })
+    };
+    let allowed = match fluid.key() {
+        Some(key) => mod_api::__private::fluid_id(key).is_some_and(named),
+        None => named(&mod_api::__private::fluid_identity_name(fluid.fluid)),
+    };
+    allowed.then_some(real)
+}
+
+/// A mod block's fillable tank's capacity for `fluid`: its declared capacity when
+/// `fillable_tank` takes it, 0 otherwise.
+fn mod_tank_capacity(
+    tanks: &ModFluidTanks,
+    side: Option<Direction>,
+    tank: usize,
+    fluid: &FluidStack,
+) -> u32 {
+    fillable_tank(tanks, side, tank, fluid)
+        .map_or(0, |real| tanks.tanks[real].max(0).unsigned_abs())
+}
+
 /// Whether the tanks at `at` take `fluid`. A mod block's saved tanks keep an id and an amount,
 /// so they take vanilla's fluids and a mod's own, without components. A cauldron takes only
 /// the fluids that have a content (water, lava, and the mods'), discarding their components:
@@ -321,7 +361,8 @@ impl Game<'_> {
     /// How much of `fluid` tank `tank` of those `at`'s side reaches holds when empty: a mod
     /// block's fillable tank its capacity, a cauldron what its content of `fluid` holds when
     /// full; none for another tank, a drain-only one, or a fluid the tanks there don't take:
-    /// one with no cauldron content, or with components into a mod block's tanks.
+    /// one with no cauldron content, with components into a mod block's tanks, or outside a
+    /// tank's `filters`.
     pub(in crate::game) fn fluid_tank_capacity(
         &self,
         at: BlockSide,
@@ -330,10 +371,7 @@ impl Game<'_> {
     ) -> u32 {
         match self.capability_tanks(at) {
             Some(at) if !game_holds(fluid, &at) => 0,
-            Some(FluidAt::Mod(tanks)) => side_tanks(&tanks, at.side)
-                .nth(tank)
-                .filter(|real| tanks.inputs.contains(real))
-                .map_or(0, |real| tanks.tanks[real].max(0).unsigned_abs()),
+            Some(FluidAt::Mod(tanks)) => mod_tank_capacity(&tanks, at.side, tank, fluid),
             Some(FluidAt::Cauldron(cauldron)) if tank == 0 => fluid
                 .key()
                 .and_then(mod_api::__private::fluid_id)
@@ -364,10 +402,7 @@ impl Game<'_> {
         let took = match self.capability_tanks(at) {
             Some(at) if !game_holds(&fluid, &at) => 0,
             Some(FluidAt::Mod(tanks)) => {
-                let real = side_tanks(&tanks, at.side)
-                    .nth(tank)
-                    .filter(|real| tanks.inputs.contains(real));
-                let Some(real) = real else {
+                let Some(real) = fillable_tank(&tanks, at.side, tank, &fluid) else {
                     return Some(fluid);
                 };
                 let Some((held, current)) = self.tank_entry(at.pos, real) else {
@@ -872,6 +907,25 @@ mod tests {
                 1000
             )
         );
+    }
+
+    #[test]
+    fn a_filtered_tank_refuses_an_unlisted_fluid_and_takes_its_listed_ones() {
+        use super::mod_tank_capacity;
+        mod_platform::__private::part_tests::game_thread();
+        let mut tanks = ModFluidTanks::default();
+        tanks.tanks = vec![1000, 4000];
+        tanks.inputs = vec![0, 1];
+        tanks.filters = vec![vec!["minecraft:water".into()], Vec::new()];
+        let stack = |id: &str| FluidStack::new(mod_api::__private::fluid_key(id).unwrap(), 100);
+        let water = stack("minecraft:water");
+        let lava = stack("minecraft:lava");
+        // A listed tank takes its listed fluid at capacity and refuses any other.
+        assert_eq!(mod_tank_capacity(&tanks, None, 0, &water), 1000);
+        assert_eq!(mod_tank_capacity(&tanks, None, 0, &lava), 0);
+        // A tank with an empty filter (or no entry) still takes any fluid.
+        assert_eq!(mod_tank_capacity(&tanks, None, 1, &lava), 4000);
+        assert_eq!(mod_tank_capacity(&tanks, None, 1, &water), 4000);
     }
 
     /// A scoped provider using the block entity's saved tanks. Capacity describes the

@@ -123,6 +123,25 @@ impl BlockMetadata for BlockStates<'_> {
 }
 
 impl BlockStates<'_> {
+    /// `state` turned by `rotation` about the vertical axis, as a structure template turns each
+    /// state it places at `pos` (`BlockState.rotate`): facings and axes turn, stair and rail
+    /// shapes and a sign's 16-step `rotation` remap, fences and walls swap their sides, and a
+    /// mod block whose parts answer the `rotate` hook is asked. None for an unknown state, or a
+    /// host without a game.
+    pub fn rotated(
+        &self,
+        state: BlockState,
+        pos: [i32; 3],
+        rotation: crate::StructureRotation,
+    ) -> Option<BlockState> {
+        self.backend?.block_state_rotated(state, pos, rotation)
+    }
+    /// `state` mirrored by `mirror`, as a structure template mirrors each state it places
+    /// (`BlockState.mirror`): the game's blocks swap their facings, shapes and sides; a mod block
+    /// keeps its state. None as for `rotated`.
+    pub fn mirrored(&self, state: BlockState, mirror: crate::StructureMirror) -> Option<BlockState> {
+        self.backend?.block_state_mirrored(state, mirror)
+    }
     /// `BlockState.canBeReplaced()`: whether placing a block where `state` stands replaces it
     /// (air, grass, water, snow layers). None for an unknown state, or a host without a game.
     pub fn replaceable(&self, state: BlockState) -> Option<bool> {

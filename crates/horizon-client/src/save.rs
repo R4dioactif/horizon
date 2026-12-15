@@ -1122,6 +1122,13 @@ fn decode_mod_block_entity(id: String, tag: &Tag) -> Option<crate::containers::M
     for key in ["id", "x", "y", "z"] {
         nbt.remove(&key.into());
     }
+    // The shapes it published for its block live beside its data, never in it.
+    let shapes = match nbt.remove(&crate::containers::SHAPES_KEY.into()) {
+        Some(Tag::Compound(tag)) => {
+            crate::containers::PublishedShapes::from_tag(&tag).map(std::sync::Arc::new)
+        }
+        _ => None,
+    };
     // `Slot` is a byte: 256 slots at most.
     let items_key = "Items".into();
     let mut items = decode_items(nbt.get(&items_key), 256);
@@ -1147,14 +1154,16 @@ fn decode_mod_block_entity(id: String, tag: &Tag) -> Option<crate::containers::M
             strip_provenance(items);
         }
     }
-    Some(crate::containers::ModBlockEntity::new(
+    let mut entity = crate::containers::ModBlockEntity::new(
         id,
         crate::containers::ModBlockEntityFields {
             nbt,
             items,
             data: Vec::new(),
         },
-    ))
+    );
+    entity.set_shapes(shapes);
+    Some(entity)
 }
 /// Whether a compound key is `key_text`, compared unit-wise so a walk over a
 /// saved tag allocates no key string per entry.

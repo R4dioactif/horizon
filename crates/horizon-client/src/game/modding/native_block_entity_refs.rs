@@ -562,6 +562,75 @@ impl Game<'_> {
         Ok(true)
     }
 
+    /// `BlockEntityRef::set_shapes`: publish the outline and collision of a block declaring
+    /// `shapes_from_block_entity` (None: back to its declared shapes). Checked, never clamped;
+    /// journaled, so an abort puts the old shapes back. A change goes to clients with the block
+    /// entity's update and updates the neighbours.
+    pub(super) fn block_entity_set_shapes(
+        &mut self,
+        entity: BlockEntityRef,
+        shapes: Option<mod_api::BlockEntityShapes>,
+    ) -> Result<bool, mod_api::BlockEntityShapesError> {
+        use horizon_client::containers::{MAX_BOXES, PublishedShapes, ShapesRefusal};
+        use mod_api::BlockEntityShapesError as E;
+        let key = self.native_block_entity_write_key(entity).ok_or(E::Stale)?;
+        let state = self.world.block(key.0, key.1, key.2);
+        if self.mod_block_entity_write_target(key).is_none()
+            || !self.res.collision().has_block_entity_shapes(state)
+        {
+            return Err(E::NotDeclared);
+        }
+        let shapes = match shapes {
+            None => None,
+            Some(shapes) => Some(std::sync::Arc::new(
+                PublishedShapes::new(shapes.outline, shapes.collision).map_err(|r| match r {
+                    ShapesRefusal::TooManyBoxes { collision, count } => E::TooManyBoxes {
+                        collision,
+                        count: count as u64,
+                        limit: MAX_BOXES as u64,
+                    },
+                    ShapesRefusal::NotFinite { collision, index } => E::NotFinite {
+                        collision,
+                        index: index as u64,
+                    },
+                    ShapesRefusal::InvertedBox { collision, index } => E::InvertedBox {
+                        collision,
+                        index: index as u64,
+                    },
+                    ShapesRefusal::Unbuildable => E::Unbuildable,
+                })?,
+            )),
+        };
+        if cfg!(debug_assertions)
+            && let Some(published) = &shapes
+            && published.reaches_past_neighbours()
+        {
+            warn_once_beyond_one_block(self.pack.assets.registry.state(state).map(|s| &*s.name));
+        }
+        let unchanged = self
+            .mod_block_entity_write_target(key)
+            .is_some_and(|m| m.shapes() == shapes.as_deref());
+        if unchanged {
+            return Ok(false);
+        }
+        self.write_mod_block_entity(key, |block_entity| {
+            block_entity.set_shapes(shapes);
+        });
+        self.block_entity_updated(key);
+        let at = horizon_core::position::BlockPos::new(key.0, key.1, key.2);
+        self.with_level(|b, level, ticks| {
+            b.neighbour_update(
+                level,
+                ticks,
+                at,
+                b.block(state),
+                horizon_core::neighbour_update::NeighbourUpdate::Neighbours,
+            )
+        });
+        let _ = self.process_level_events();
+        Ok(true)
+    }
+
     /// `BlockEntity.setChanged`: notify at once, including inside a transaction. An abort
     /// restores storage, not notifications already delivered to observers or comparators.
     pub(super) fn block_entity_set_changed(
@@ -761,6 +830,23 @@ fn menu_holds(menu: &Menu, key: (i32, i32, i32)) -> bool {
         Slots::Double(first, second) => first == key || second == key,
         Slots::Ender => menu.pos == Some(key),
         Slots::Native => false,
+    }
+}
+
+/// Debug builds: warn once per block that published a box beyond one block of its cell, where
+/// collision never finds it.
+fn warn_once_beyond_one_block(block: Option<&str>) {
+    static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let block = block.unwrap_or("?");
+    let mut warned = WARNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !warned.iter().any(|b| b == block) {
+        warned.push(block.to_owned());
+        log::warn!(
+            "{block}: a published shape has a box beyond one block of its cell; collision only \
+             finds boxes within one block"
+        );
     }
 }
 

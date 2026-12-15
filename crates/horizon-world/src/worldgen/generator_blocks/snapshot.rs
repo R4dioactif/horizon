@@ -255,6 +255,8 @@ impl Collision {
             contexts,
             outline_edges,
             scaffolding_collision,
+            // Worldgen places no block entities' shapes.
+            block_entity_shapes: Default::default(),
         })
     }
 }

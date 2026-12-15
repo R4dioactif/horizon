@@ -1,13 +1,17 @@
 //! `LocalPlayer.moveTowardsClosestSpace`: the push out of a wall the player's body is in. The
 //! game's player, its replay of each guest, and a flag window played again all take it from here.
 use crate::{blocks::BlockFacts, motion::PlayerMotion, world::World};
-use horizon_core::position::BlockPos;
+use horizon_core::{
+    geometry::{ShapeOp, VoxelShape},
+    position::BlockPos,
+};
 
 /// `LocalPlayer.moveTowardsClosestSpace` at the body's four corners (aiStep, unless a spectator or a
 /// passenger): a corner inside a suffocating block sets a 0.1 speed towards the nearest side that is
 /// free, on that side's axis; a later corner overwrites an earlier one. Suffocating is a full
 /// collision cube that is also a full render cube, as `in_wall` has it, outside the player's
-/// collision exclusions (arismoko/horizon#3717).
+/// collision exclusions (arismoko/horizon#3717). A block whose block entity published its
+/// collision (`BlockEntityShapes`) is a full cube only where that is (`isCollisionShapeFullBlock`).
 pub fn closest_space_nudge(
     p: &PlayerMotion,
     world: &World,
@@ -24,7 +28,15 @@ pub fn closest_space_nudge(
                 && !p.collision_exclusions.spares(BlockPos::new(x, y, z))
                 && {
                     let f = facts.get(world.block(x, y, z));
-                    f.full_collision && f.solid_render
+                    f.full_collision
+                        && f.solid_render
+                        && crate::collisions::published_collision(world, [x, y, z]).is_none_or(
+                            |shape| {
+                                !shape
+                                    .join_is_not_empty(&VoxelShape::block(), ShapeOp::XOR)
+                                    .unwrap_or(true)
+                            },
+                        )
                 }
         })
     };

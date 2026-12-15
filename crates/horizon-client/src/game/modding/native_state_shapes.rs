@@ -22,16 +22,22 @@ impl Game<'_> {
         pos: [i32; 3],
         player_context: bool,
     ) -> impl Iterator<Item = [f64; 6]> + '_ {
-        let declared = self.collision.cached_shapes().context_outline_shape(
-            state,
-            if player_context {
-                self.outline_context_kind()
-            } else {
-                horizon_world::collision_context::EntityContextKind::Other
-            },
-        );
-        let context = declared
+        // What its block entity published for a `shapes_from_block_entity` block comes first.
+        let published = self.published_outline(state, pos);
+        let declared = published
             .is_none()
+            .then(|| {
+                self.collision.cached_shapes().context_outline_shape(
+                    state,
+                    if player_context {
+                        self.outline_context_kind()
+                    } else {
+                        horizon_world::collision_context::EntityContextKind::Other
+                    },
+                )
+            })
+            .flatten();
+        let context = (declared.is_none() && published.is_none())
             .then(|| self.context_outline(pos, state, player_context, anims))
             .flatten();
         let f = self.res.facts().get(state);
@@ -47,7 +53,9 @@ impl Game<'_> {
             f64::from(pos[1]) + o[1],
             f64::from(pos[2]) + o[2],
         ];
-        let boxes = if context.is_some() || declared.is_some() {
+        let boxes = if let Some(published) = published {
+            published
+        } else if context.is_some() || declared.is_some() {
             &[][..]
         } else {
             &f.outline[..]
@@ -71,6 +79,32 @@ impl Game<'_> {
                     .iter()
                     .map(move |b| std::array::from_fn(|i| base[i % 3] + b[i])),
             )
+    }
+
+    /// The outline the block entity at `pos` published for `state`'s block, when that block
+    /// takes its shapes from its block entity and it published some.
+    pub(in crate::game) fn published_outline(
+        &self,
+        state: BlockStateId,
+        pos: [i32; 3],
+    ) -> Option<&[[f64; 6]]> {
+        self.published_shapes(state, pos).map(|s| s.outline())
+    }
+
+    /// The shapes the block entity at `pos` published for `state`'s block, when that block takes
+    /// its shapes from its block entity and it published some.
+    pub(in crate::game) fn published_shapes(
+        &self,
+        state: BlockStateId,
+        [x, y, z]: [i32; 3],
+    ) -> Option<&horizon_client::containers::PublishedShapes> {
+        if !self.collision.has_block_entity_shapes(state) {
+            return None;
+        }
+        match self.world.block_entities.get(&(x, y, z))? {
+            horizon_client::containers::BlockEntity::Mod(entity) => entity.shapes(),
+            _ => None,
+        }
     }
 
     pub(super) fn state_shape_boxes(

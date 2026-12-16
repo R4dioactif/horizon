@@ -1,11 +1,11 @@
 //! `LocalPlayer.moveTowardsClosestSpace`: the push out of a wall the player's body is in. The
 //! game's player, its replay of each guest, and a flag window played again all take it from here.
 use crate::{blocks::BlockFacts, motion::PlayerMotion, world::World};
-use horizon_world::block_collision::BlockCollisionRegistry;
 use horizon_core::{
     geometry::{ShapeOp, VoxelShape},
     position::BlockPos,
 };
+use horizon_world::block_collision::BlockCollisionRegistry;
 
 /// `LocalPlayer.moveTowardsClosestSpace` at the body's four corners (aiStep, unless a spectator or a
 /// passenger): a corner inside a suffocating block sets a 0.1 speed towards the nearest side that is

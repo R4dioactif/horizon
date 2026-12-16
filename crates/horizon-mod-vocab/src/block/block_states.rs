@@ -194,11 +194,16 @@ impl BlockStates<'_> {
         self.backend?.block_state_rotated(state, pos, rotation)
     }
     /// `state` mirrored by `mirror`, as a structure template mirrors each state it places
-    /// (`BlockState.mirror`): the game's blocks swap their facings, shapes and sides, and a mod
-    /// block mirrors as the vanilla block it was declared from does (there is no mirror hook).
-    /// None as for `rotated`.
-    pub fn mirrored(&self, state: BlockState, mirror: crate::StructureMirror) -> Option<BlockState> {
-        self.backend?.block_state_mirrored(state, mirror)
+    /// at `pos` (`BlockState.mirror`): the game's blocks swap their facings, shapes and sides. A
+    /// mod block whose parts answer the `mirror` hook is asked; any other mirrors as the vanilla
+    /// block it was declared from does. None as for `rotated`.
+    pub fn mirrored(
+        &self,
+        state: BlockState,
+        pos: [i32; 3],
+        mirror: crate::StructureMirror,
+    ) -> Option<BlockState> {
+        self.backend?.block_state_mirrored(state, pos, mirror)
     }
     /// `BlockState.canBeReplaced()`: whether placing a block where `state` stands replaces it
     /// (air, grass, water, snow layers). None for an unknown state, or a host without a game.

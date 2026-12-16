@@ -199,14 +199,15 @@ pub trait BlockStatesBackend {
     ) -> Option<BlockState>;
     /// Side: both.
     /// `state` mirrored by `mirror`, as a structure template mirrors each state it places
-    /// (`BlockState.mirror`): the game's own blocks swap their facings, shapes and sides. There
-    /// is no mirror hook, so a mod block mirrors as the vanilla block it was declared from does
-    /// (its states copy that template's rows), keeping its state only where that row leaves it
-    /// unchanged. None for an unknown state or a mirror this game doesn't know.
+    /// at `pos` (`BlockState.mirror`): the game's own blocks swap their facings, shapes and
+    /// sides; a mod block's `mirror` parts are asked, and a mod block without them mirrors as the
+    /// vanilla block it was declared from does (its states copy that template's rows). None for
+    /// an unknown state or a mirror this game doesn't know.
     #[access(Metadata)]
     fn block_state_mirrored(
         &self,
         state: BlockState,
+        pos: [i32; 3],
         mirror: StructureMirror,
     ) -> Option<BlockState>;
     /// Side: both.

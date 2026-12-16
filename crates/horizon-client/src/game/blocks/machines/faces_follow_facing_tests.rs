@@ -27,7 +27,7 @@ use mod_api::{
 use std::sync::Arc;
 
 const MACHINE: &str = "faces_test:machine";
-/// Declares `facing: "facing"` but has no such property: its tables are refused.
+/// Declares `facing: "facing"` but has no such property: its tables stay, unturned.
 const UNTURNABLE: &str = "faces_test:unturnable";
 const SIDES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
 
@@ -109,9 +109,9 @@ impl Hooks for Machine {
 
 #[test]
 #[ignore = "daily"]
-fn a_mod_blocks_faces_turn_with_its_facing_and_an_unturnable_one_has_none() {
+fn a_mod_blocks_faces_turn_with_its_facing_and_an_unturnable_one_keeps_them_fixed() {
     if run_fresh_cases(
-        "game::machines::faces_follow_facing_tests::a_mod_blocks_faces_turn_with_its_facing_and_an_unturnable_one_has_none",
+        "game::machines::faces_follow_facing_tests::a_mod_blocks_faces_turn_with_its_facing_and_an_unturnable_one_keeps_them_fixed",
         "HORIZON_FACES_FACING_CHILD",
         &["faces"],
     ) {
@@ -159,11 +159,25 @@ fn a_mod_blocks_faces_turn_with_its_facing_and_an_unturnable_one_has_none() {
                     assert_eq!(e.extract_faces[side as usize], extracts, "energy out, {at}");
                 }
             }
-            // A block whose states have no `facing` keeps none of the three.
+            // A block whose states have no `facing` keeps all three, with the faces as declared
+            // (fixed to the world): its block entity's slots still scatter when it is broken.
             let unturnable = registry.default_state(UNTURNABLE).unwrap().0;
-            assert!(!containers.contains_key(&unturnable));
-            assert!(!fluids.contains_key(&unturnable));
-            assert!(!energy.contains_key(&unturnable));
+            let c = containers.get(&unturnable).expect("the unturnable block's slots");
+            let f = fluids.get(&unturnable).expect("the unturnable block's tanks");
+            let e = energy.get(&unturnable).expect("the unturnable block's energy");
+            for side in Direction::ALL {
+                let (slots, inserts, extracts): (&[usize], bool, bool) = match side {
+                    North => (&[0], true, false),
+                    South => (&[1], false, true),
+                    Up => (&[2], false, false),
+                    _ => (&[], false, false),
+                };
+                let at = format!("unturnable, side {side:?}");
+                assert_eq!(c.faces[side as usize], slots, "slots, {at}");
+                assert_eq!(f.faces[side as usize], slots, "tanks, {at}");
+                assert_eq!(e.insert_faces[side as usize], inserts, "energy in, {at}");
+                assert_eq!(e.extract_faces[side as usize], extracts, "energy out, {at}");
+            }
 
             // Through the game's FLUIDS capability: a machine facing east is filled at its front
             // from the east, into tank 0, and the back (west) reaches tank 1.

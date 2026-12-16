@@ -3315,10 +3315,14 @@ impl Game<'_> {
                 })
                 .collect();
             let Some(faced) = faced else {
+                // Kept, unturned: refusing the declaration would also cost the block the game's
+                // own handling of what it stores, such as scattering its items when it is broken.
                 log::warn!(
-                    "refusing mod block {kind} for {block}: they turn with the property \
-                     `{property}`, which not all of its states give as a direction",
+                    "mod block {kind} for {block} keep faces fixed to the world: they turn with \
+                     the property `{property}`, which not all of its states give as a direction",
                 );
+                let base = Arc::new(base);
+                out.extend(states.iter().map(|&(i, _)| (i, Arc::clone(&base))));
                 continue;
             };
             let mut turned: FxHashMap<Direction, Arc<T>> = FxHashMap::default();

@@ -221,8 +221,8 @@ pub struct ModContainer {
     /// are written for the block facing north, the reference blockstate model rotations use,
     /// and each state reads them turned as its model would be: `east`, `south` and `west` by
     /// `y` 90, 180 and 270, `up` and `down` by `x` 270 and 90 (vanilla's observer). A property
-    /// the block's states don't all have, or with a value that isn't a direction, leaves the
-    /// declaration out, with a warning.
+    /// the block's states don't all have, or with a value that isn't a direction, keeps the
+    /// declaration with its faces fixed to the world, with a warning.
     pub facing: Option<String>,
 }
 
@@ -263,8 +263,8 @@ pub struct ModFluidTanks {
     /// are written for the block facing north, the reference blockstate model rotations use,
     /// and each state reads them turned as its model would be: `east`, `south` and `west` by
     /// `y` 90, 180 and 270, `up` and `down` by `x` 270 and 90 (vanilla's observer). A property
-    /// the block's states don't all have, or with a value that isn't a direction, leaves the
-    /// declaration out, with a warning.
+    /// the block's states don't all have, or with a value that isn't a direction, keeps the
+    /// declaration with its faces fixed to the world, with a warning.
     pub facing: Option<String>,
 }
 /// The energy buffer of a mod block's block entity (NeoForge's
@@ -291,7 +291,8 @@ pub struct ModEnergyBuffer {
     /// blockstate model rotations use, and each state reads them turned as its model would
     /// be: `east`, `south` and `west` by `y` 90, 180 and 270, `up` and `down` by `x` 270 and
     /// 90 (vanilla's observer). A property the block's states don't all have, or with a value
-    /// that isn't a direction, leaves the declaration out, with a warning.
+    /// that isn't a direction, keeps the declaration with its faces fixed to the world, with a
+    /// warning.
     pub facing: Option<String>,
 }
 

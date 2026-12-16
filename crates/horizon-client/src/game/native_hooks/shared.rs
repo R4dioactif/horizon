@@ -3367,7 +3367,7 @@ impl Game<'_> {
                         &mut f,
                         self.native_tag_items(),
                         |problem| {
-                            log::warn!("mod block {} fluid filters: {problem}", state.name);
+                            log::warn!("mod block {} fluid filters: {problem}", block);
                         },
                     );
                     // Clamped, not dropped: the face and fill lists name

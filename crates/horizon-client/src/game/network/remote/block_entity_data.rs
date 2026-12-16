@@ -63,11 +63,16 @@ impl Game<'_> {
             if m.id() == name
                 && horizon_client::block_entity_types::valid(block_name, name) == Some(true)
             {
-                // The shapes it published for its block come beside the mod's fields.
+                // The shapes it published for its block come beside the mod's fields: a
+                // record, or an empty compound for a clear. Anything else there is the mod's.
                 let shapes_key = horizon_client::containers::SHAPES_KEY.into();
                 let rest;
                 let fields = match fields.get(&shapes_key) {
-                    Some(Tag::Compound(shapes)) => {
+                    Some(Tag::Compound(shapes))
+                        if shapes.is_empty()
+                            || horizon_client::containers::PublishedShapes::from_tag(shapes)
+                                .is_some() =>
+                    {
                         m.receive_shapes_tag(shapes);
                         rest = {
                             let mut rest = fields.clone();

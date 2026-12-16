@@ -28,15 +28,14 @@ pub fn closest_space_nudge(
                 && !p.collision_exclusions.spares(BlockPos::new(x, y, z))
                 && {
                     let f = facts.get(world.block(x, y, z));
-                    f.full_collision
-                        && f.solid_render
-                        && crate::collisions::published_collision(world, [x, y, z]).is_none_or(
-                            |shape| {
-                                !shape
-                                    .join_is_not_empty(&VoxelShape::block(), ShapeOp::XOR)
-                                    .unwrap_or(true)
-                            },
-                        )
+                    // A published collision decides fullness in place of the declared one.
+                    f.solid_render
+                        && match crate::collisions::published_collision(world, [x, y, z]) {
+                            Some(shape) => !shape
+                                .join_is_not_empty(&VoxelShape::block(), ShapeOp::XOR)
+                                .unwrap_or(true),
+                            None => f.full_collision,
+                        }
                 }
         })
     };

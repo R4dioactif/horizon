@@ -7,9 +7,11 @@
 ///
 /// Checked when published, never clamped: every coordinate finite, `min <= max` on each axis, at
 /// most [`BlockEntityShapes::MAX_BOXES`] boxes in each list. A box thinner than `1e-7` on an axis
-/// is an empty box and is accepted. A box may lie outside the block's cell: collision finds it
-/// only within one block of the cell, as vanilla's does, and the outline can be hit past the cell
-/// once a ray has entered the block.
+/// is an empty box and is accepted. A box may lie outside the block's cell. Collision finds the
+/// part of it one block out through a face of the cell, as vanilla's scan finds a fence's top, and
+/// never a part past an edge or a corner of the cell or further out. The outline can be hit past
+/// the cell once a ray has entered the block. The boxes are used exactly where they are: a
+/// template's random offset (a flower's) moves only the shapes the block declares.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]

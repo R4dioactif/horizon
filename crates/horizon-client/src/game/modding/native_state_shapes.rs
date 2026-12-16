@@ -15,15 +15,20 @@ use mod_api::{BlockShapeKind, LevelReadError, LevelRef};
 
 impl Game<'_> {
     /// The same outline traversal without allocating a box list.
-    pub(super) fn outline_boxes_iter(
-        &self,
+    pub(super) fn outline_boxes_iter<'s>(
+        &'s self,
+        world: &'s World,
         state: BlockStateId,
         anims: &horizon_client::block_entity_anim::BlockEntityAnims,
         pos: [i32; 3],
         player_context: bool,
-    ) -> impl Iterator<Item = [f64; 6]> + '_ {
-        // What its block entity published for a `shapes_from_block_entity` block comes first.
-        let published = self.published_outline(state, pos);
+    ) -> impl Iterator<Item = [f64; 6]> + 's {
+        // What its block entity published for a `shapes_from_block_entity` block comes first, as
+        // built (a box empty on an axis is no box), exactly where it was published: the template's
+        // random offset is the declared shape's, not this.
+        let published = self
+            .published_shapes_in(world, state, pos)
+            .map(|p| p.outline_shape());
         let declared = published
             .is_none()
             .then(|| {
@@ -41,21 +46,23 @@ impl Game<'_> {
             .then(|| self.context_outline(pos, state, player_context, anims))
             .flatten();
         let f = self.res.facts().get(state);
-        let o = perspective::outline_offset(
-            &self.pack.context.tables,
-            state,
-            pos[0],
-            pos[2],
-            f.outline_offset,
-        );
+        let o = if published.is_some() {
+            [0.0; 3]
+        } else {
+            perspective::outline_offset(
+                &self.pack.context.tables,
+                state,
+                pos[0],
+                pos[2],
+                f.outline_offset,
+            )
+        };
         let base = [
             f64::from(pos[0]) + o[0],
             f64::from(pos[1]) + o[1],
             f64::from(pos[2]) + o[2],
         ];
-        let boxes = if let Some(published) = published {
-            published
-        } else if context.is_some() || declared.is_some() {
+        let boxes = if published.is_some() || context.is_some() || declared.is_some() {
             &[][..]
         } else {
             &f.outline[..]
@@ -66,6 +73,7 @@ impl Game<'_> {
             .chain(
                 declared
                     .into_iter()
+                    .chain(published)
                     .flat_map(|shape| shape.boxes())
                     .map(move |b| {
                         let min = b.min_position();
@@ -81,27 +89,27 @@ impl Game<'_> {
             )
     }
 
-    /// The outline the block entity at `pos` published for `state`'s block, when that block
-    /// takes its shapes from its block entity and it published some.
-    pub(in crate::game) fn published_outline(
-        &self,
-        state: BlockStateId,
-        pos: [i32; 3],
-    ) -> Option<&[[f64; 6]]> {
-        self.published_shapes(state, pos).map(|s| s.outline())
-    }
-
-    /// The shapes the block entity at `pos` published for `state`'s block, when that block takes
-    /// its shapes from its block entity and it published some.
+    /// The shapes the block entity at `pos` in the active level published for `state`'s block,
+    /// when that block takes its shapes from its block entity and it published some.
     pub(in crate::game) fn published_shapes(
         &self,
         state: BlockStateId,
-        [x, y, z]: [i32; 3],
+        pos: [i32; 3],
     ) -> Option<&horizon_client::containers::PublishedShapes> {
+        self.published_shapes_in(&self.world, state, pos)
+    }
+
+    /// [`Self::published_shapes`] in `world`, a parked level's as well.
+    pub(in crate::game) fn published_shapes_in<'w>(
+        &self,
+        world: &'w World,
+        state: BlockStateId,
+        [x, y, z]: [i32; 3],
+    ) -> Option<&'w horizon_client::containers::PublishedShapes> {
         if !self.collision.has_block_entity_shapes(state) {
             return None;
         }
-        match self.world.block_entities.get(&(x, y, z))? {
+        match world.block_entities.get(&(x, y, z))? {
             horizon_client::containers::BlockEntity::Mod(entity) => entity.shapes(),
             _ => None,
         }
@@ -117,7 +125,7 @@ impl Game<'_> {
     ) -> Vec<[f64; 6]> {
         match kind {
             BlockShapeKind::Outline => self
-                .outline_boxes_iter(state, anims, pos, false)
+                .outline_boxes_iter(world, state, anims, pos, false)
                 .map(|bounds| std::array::from_fn(|i| bounds[i] - f64::from(pos[i % 3])))
                 .collect(),
             BlockShapeKind::Collision => {

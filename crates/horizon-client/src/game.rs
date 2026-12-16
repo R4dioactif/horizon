@@ -2363,6 +2363,8 @@ struct Game<'a> {
     player_model: Option<Mob>,
     block_entity_tick_key: Option<block_entity_tick_items::Key>,
     block_entity_tick_items: Option<Box<block_entity_tick_items::Scope>>,
+    /// Shapes a block entity published from inside its own tick (`block_entity_tick_shapes`).
+    block_entity_tick_shapes: Option<Box<block_entity_tick_shapes::Scope>>,
     wasm_dispatch_failures: horizon_mod_runtime::dispatch_failures::DispatchFailures,
 }
 use horizon_gameplay::dim::Dim;
@@ -2857,6 +2859,7 @@ impl Game<'_> {
         player_context: bool,
     ) -> Vec<[f64; 6]> {
         self.outline_boxes_iter(
+            world,
             world.block(pos[0], pos[1], pos[2]),
             anims,
             pos,
@@ -2878,13 +2881,10 @@ impl Game<'_> {
         let facts = self.res.facts().get(state);
         let cached = self.collision.cached_shapes();
         let shape = cached.context_outline_shape(state, self.outline_context_kind());
-        let boxes: Cow<'_, [Aabb]> = if let Some(published) = self.published_outline(state, pos) {
-            Cow::Owned(
-                published
-                    .iter()
-                    .map(|b| Aabb::new(Vec3::new(b[0], b[1], b[2]), Vec3::new(b[3], b[4], b[5])))
-                    .collect(),
-            )
+        // A published outline is used as built, exactly where it was published: no offset.
+        let published = self.published_shapes(state, pos);
+        let boxes: Cow<'_, [Aabb]> = if let Some(published) = published {
+            Cow::Borrowed(published.outline_shape().boxes())
         } else if let Some(shape) = shape {
             Cow::Borrowed(shape.boxes())
         } else if let Some(b) = self.context_outline(pos, state, true, &self.be_anims) {
@@ -2901,7 +2901,7 @@ impl Game<'_> {
                     .collect(),
             )
         };
-        let offset = if facts.outline_offset {
+        let offset = if facts.outline_offset && published.is_none() {
             self.pack
                 .context
                 .tables
@@ -11869,6 +11869,7 @@ impl<'a> Game<'a> {
             transactions: Default::default(),
             block_entity_tick_key: None,
             block_entity_tick_items: None,
+            block_entity_tick_shapes: None,
             wasm_dispatch_failures: horizon_mod_runtime::dispatch_failures::DispatchFailures,
             contents_changing: Vec::new(),
             mod_screen: None,

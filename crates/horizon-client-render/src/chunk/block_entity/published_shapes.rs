@@ -3,8 +3,10 @@
 use horizon_core::geometry::{Aabb, ShapeOp, Vec3, VoxelShape};
 use horizon_core::nbt::{Compound, Tag};
 
-/// The key the shapes are saved and sent under, beside the mod's own data (which never sees it).
-pub const SHAPES_KEY: &str = "horizon_shapes";
+/// The key the shapes are saved and sent under, beside the mod's own data (which never sees it),
+/// namespaced as `neoforge:attachments` is. A load takes it only when it holds a well-formed
+/// record ([`PublishedShapes::from_tag`]): anything else under it stays the mod's own.
+pub const SHAPES_KEY: &str = "horizon:shapes";
 /// The most boxes either list may hold (`BlockEntityShapes::MAX_BOXES`).
 pub const MAX_BOXES: usize = 64;
 
@@ -59,12 +61,19 @@ impl PublishedShapes {
     pub fn collision_shape(&self) -> &VoxelShape {
         &self.collision_shape
     }
-    /// Whether a box lies beyond one block of the cell, where collision never finds it.
-    pub fn reaches_past_neighbours(&self) -> bool {
-        self.outline
-            .iter()
-            .chain(self.collision.iter())
-            .any(|b| b[..3].iter().any(|v| *v < -1.0) || b[3..].iter().any(|v| *v > 2.0))
+    /// Whether these are exactly `outline` and `collision`, box for box: a republish of them
+    /// changes nothing, and is answered before any shape is built.
+    pub fn same_boxes(&self, outline: &[[f64; 6]], collision: &[[f64; 6]]) -> bool {
+        *self.outline == *outline && *self.collision == *collision
+    }
+    /// Whether a collision box reaches where collision never finds it. Vanilla's scan
+    /// (`BlockCollisions`) finds a large shape one block out through a face of its cell, as a
+    /// fence's top: never more than one block out, nor past an edge or a corner of the cell.
+    pub fn collision_out_of_reach(&self) -> bool {
+        self.collision.iter().any(|b| {
+            let outside = (0..3).filter(|&i| b[i] < 0.0 || b[i + 3] > 1.0).count();
+            outside > 1 || b[..3].iter().any(|v| *v < -1.0) || b[3..].iter().any(|v| *v > 2.0)
+        })
     }
     /// The saved and sent form: `{outline: [doubles], collision: [doubles]}`, six a box.
     pub fn to_tag(&self) -> Compound {
@@ -168,6 +177,22 @@ mod tests {
             1.5,
             "not clamped"
         );
+        assert!(
+            !beyond.collision_out_of_reach(),
+            "one block out through a face: found, as a fence's top is"
+        );
+        for out in [
+            [0.0, 0.0, 0.0, 1.5, 1.0, 1.5],
+            [-0.5, -0.5, -0.5, 0.5, 0.5, 0.5],
+            [0.0, 0.0, 0.0, 1.0, 2.5, 1.0],
+        ] {
+            assert!(
+                PublishedShapes::new(vec![], vec![out])
+                    .unwrap()
+                    .collision_out_of_reach(),
+                "{out:?}: past an edge, a corner, or more than a block out"
+            );
+        }
         assert_eq!(
             PublishedShapes::new(vec![half; MAX_BOXES + 1], vec![]),
             Err(ShapesRefusal::TooManyBoxes {

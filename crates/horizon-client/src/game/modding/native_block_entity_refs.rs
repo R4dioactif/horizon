@@ -573,12 +573,31 @@ impl Game<'_> {
     ) -> Result<bool, mod_api::BlockEntityShapesError> {
         use horizon_client::containers::{MAX_BOXES, PublishedShapes, ShapesRefusal};
         use mod_api::BlockEntityShapesError as E;
-        let key = self.native_block_entity_write_key(entity).ok_or(E::Stale)?;
+        // Out for its own tick, the entity takes them when the tick puts it back.
+        let (key, ticking) = match self.native_block_entity_write_key(entity) {
+            Some(key) => (key, false),
+            None => (self.tick_shapes_target(entity).ok_or(E::Stale)?, true),
+        };
         let state = self.world.block(key.0, key.1, key.2);
-        if self.mod_block_entity_write_target(key).is_none()
+        if !ticking && self.mod_block_entity_write_target(key).is_none()
             || !self.res.collision().has_block_entity_shapes(state)
         {
             return Err(E::NotDeclared);
+        }
+        // The same boxes again change nothing: answered before any shape is built.
+        let current = if ticking {
+            self.tick_shapes_current()
+        } else {
+            self.mod_block_entity_write_target(key)
+                .and_then(ModBlockEntity::shapes)
+        };
+        let same = match (&shapes, current) {
+            (None, None) => true,
+            (Some(new), Some(current)) => current.same_boxes(&new.outline, &new.collision),
+            _ => false,
+        };
+        if same {
+            return Ok(false);
         }
         let shapes = match shapes {
             None => None,
@@ -603,16 +622,26 @@ impl Game<'_> {
         };
         if cfg!(debug_assertions)
             && let Some(published) = &shapes
-            && published.reaches_past_neighbours()
+            && published.collision_out_of_reach()
         {
-            warn_once_beyond_one_block(self.pack.assets.registry.state(state).map(|s| &*s.name));
+            warn_once_out_of_reach(self.pack.assets.registry.state(state).map(|s| &*s.name));
         }
-        let unchanged = self
-            .mod_block_entity_write_target(key)
-            .is_some_and(|m| m.shapes() == shapes.as_deref());
-        if unchanged {
-            return Ok(false);
+        if ticking {
+            self.tick_shapes_stage(shapes);
+        } else {
+            self.publish_block_entity_shapes(key, shapes);
         }
+        Ok(true)
+    }
+
+    /// Puts checked `shapes` on the mod block entity at `key`: journaled, so an abort puts the
+    /// old ones back; the block entity's update goes out and the neighbours hear of it.
+    pub(super) fn publish_block_entity_shapes(
+        &mut self,
+        key: (i32, i32, i32),
+        shapes: Option<std::sync::Arc<horizon_client::containers::PublishedShapes>>,
+    ) {
+        let state = self.world.block(key.0, key.1, key.2);
         self.write_mod_block_entity(key, |block_entity| {
             block_entity.set_shapes(shapes);
         });
@@ -628,7 +657,6 @@ impl Game<'_> {
             )
         });
         let _ = self.process_level_events();
-        Ok(true)
     }
 
     /// `BlockEntity.setChanged`: notify at once, including inside a transaction. An abort
@@ -835,7 +863,7 @@ fn menu_holds(menu: &Menu, key: (i32, i32, i32)) -> bool {
 
 /// Debug builds: warn once per block that published a box beyond one block of its cell, where
 /// collision never finds it.
-fn warn_once_beyond_one_block(block: Option<&str>) {
+fn warn_once_out_of_reach(block: Option<&str>) {
     static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let block = block.unwrap_or("?");
     let mut warned = WARNED
@@ -844,8 +872,9 @@ fn warn_once_beyond_one_block(block: Option<&str>) {
     if !warned.iter().any(|b| b == block) {
         warned.push(block.to_owned());
         log::warn!(
-            "{block}: a published shape has a box beyond one block of its cell; collision only \
-             finds boxes within one block"
+            "{block}: a published collision box reaches more than one block out of its cell, or \
+             past an edge or a corner of it; collision finds a box only one block out through a \
+             face, as vanilla's does a fence's"
         );
     }
 }

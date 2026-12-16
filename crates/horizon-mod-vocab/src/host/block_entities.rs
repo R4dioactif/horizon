@@ -128,7 +128,10 @@ pub trait BlockEntitiesBackendMut {
     /// collision overlaps is not pushed out, as for a block appearing inside it. Ok(false) when
     /// nothing changed; a change or a clear updates the neighbours at once. Inside a transaction
     /// an abort puts the old shapes back quietly, as every storage restore here does: the
-    /// neighbours are not told again.
+    /// neighbours are not told again. From the block entity's own server tick, through a handle it
+    /// kept (it is out of the world for the call), the shapes land on it when the tick puts it
+    /// back, with the same effects then; an abort inside the tick undoes them, and a tick that
+    /// leaves a transaction open, or ends without the entity, publishes nothing.
     #[access(WorldOnly)]
     fn block_entity_set_shapes(
         &mut self,

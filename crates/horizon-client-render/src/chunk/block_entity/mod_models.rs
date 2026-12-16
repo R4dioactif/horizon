@@ -86,6 +86,10 @@ impl ModBlockEntity {
     pub fn shapes(&self) -> Option<&super::PublishedShapes> {
         self.shapes.as_deref()
     }
+    /// [`Self::shapes`], shared.
+    pub fn shared_shapes(&self) -> Option<std::sync::Arc<super::PublishedShapes>> {
+        self.shapes.clone()
+    }
     /// Publish `shapes` (None: back to the declared ones). False when they are the same.
     pub fn set_shapes(&mut self, shapes: Option<std::sync::Arc<super::PublishedShapes>>) -> bool {
         if self.shapes.as_deref() == shapes.as_deref() {

@@ -872,7 +872,7 @@ pub(crate) mod test_scene {
         ) -> crate::Result<()> {
             let f = self.f;
             body.nudge =
-                crate::motion::closest_space::closest_space_nudge(body, &self.world, &f.facts);
+                crate::motion::closest_space::closest_space_nudge(body, &self.world, &f.facts, &f.collision);
             MotionWorld {
                 entities: &[],
                 player: body,

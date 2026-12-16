@@ -374,4 +374,90 @@ mod tests {
             assert_eq!(flip("minecraft:stone", StructureMirror::LeftRight), "minecraft:stone");
         });
     }
+
+    /// A mod block's `rotate` part decides what `rotated` answers, as it decides what a template
+    /// places: a furnace whose part always answers `facing=north` turns to north, where the
+    /// game's table alone would give west.
+    #[test]
+    #[ignore = "daily"]
+    fn a_rotate_part_decides_what_a_mod_reads_as_the_turned_state() {
+        use horizon_world::native_load_context::{DataLoadOrigin, LoadContext, LoadInputs};
+        use mod_api::HostBlockStates as _;
+        use mod_api::prelude::BlockStatesHost as Host;
+        use mod_api::{BlockPart, Hooks, ModEntry, Mods, RotateEvent, WorldgenHost};
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, PoisonError};
+
+        struct North;
+        #[mod_api::horizon_part]
+        impl BlockPart for North {
+            fn rotate(&self, context: &dyn WorldgenHost, event: &mut RotateEvent<'_>) {
+                *event.rotated = context
+                    .state_with_property(event.state, "facing", "north")
+                    .unwrap();
+            }
+        }
+        struct Turns;
+        #[mod_api::__subscriptions]
+        impl Hooks for Turns {
+            fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+                let furnace = r.block_key("minecraft:furnace");
+                r.block_part(furnace, North);
+            }
+        }
+
+        let _publishing = super::super::native_worldgen_parts::PUBLISHING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mods: Mods = vec![ModEntry::new("turns", Box::new(Turns))].into();
+        crate::game::api_values::install_parts(&mods).unwrap();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                // A server resolves its parts and publishes them, with the engine's callbacks.
+                game.options.dedicated = Some(Vec::new());
+                game.resolve_parts().unwrap();
+                let load = LoadContext::new(
+                    DataLoadOrigin::ServerDataLoad,
+                    Arc::new(LoadInputs::new(
+                        BTreeMap::new(),
+                        game.options.resources.clone(),
+                    )),
+                    [],
+                );
+                horizon_world::native_worldgen_hooks::publish_context(Arc::new(
+                    load.worldgen_context([]),
+                ));
+                let _ = horizon_world::native_worldgen_hooks::install(
+                    horizon_world::native_worldgen_hooks::NativeWorldgenHooks {
+                        alter_ground: crate::game::api_values::alter_ground,
+                        on_tree_grow: crate::game::native_tree_grow::on_tree_grow,
+                        rotate: crate::game::native_rotate::rotate,
+                        can_survive: crate::game::native_survival::can_survive_v2,
+                        may_place_on: crate::game::native_survival::may_place_on_v2,
+                        can_sustain_plant: crate::game::native_survival::can_sustain_plant_v2,
+                        feature: super::super::native_worldgen_parts::feature,
+                    },
+                );
+                let state = |name: &str| Host::block_state_id(&*game, name).unwrap();
+                let name = |s| Host::block_state_string(&*game, s).unwrap();
+                let turn = |from: &str| {
+                    name(
+                        game.block_states()
+                            .rotated(state(from), [0, 64, 0], StructureRotation::Clockwise90)
+                            .unwrap(),
+                    )
+                };
+                assert_eq!(
+                    turn("minecraft:furnace[facing=south]"),
+                    "minecraft:furnace[facing=north,lit=false]",
+                    "the part's answer"
+                );
+                assert_eq!(
+                    turn("minecraft:blast_furnace[facing=south]"),
+                    "minecraft:blast_furnace[facing=west,lit=false]",
+                    "no part: the game's table"
+                );
+            });
+        });
+    }
 }

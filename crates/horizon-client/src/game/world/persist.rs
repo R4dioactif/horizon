@@ -225,7 +225,7 @@ pub struct EntityMemory {
     /// Removed boat/cart objects are never part of level residency.
     pub(super) removed_vehicles: HashMap<u32, RemovedVehicle>,
     /// Destruction callbacks already consumed for geometry retained after removal.
-    score_destroyed: HashSet<u32>,
+    pub(super) score_destroyed: HashSet<u32>,
     /// Mount notifications currently on the callback stack, keyed by object IDs.
     pub(super) mount_notifications: HashSet<(u32, u32, bool)>,
     /// Deferred native removals already notified their passenger edges.
@@ -244,15 +244,15 @@ pub struct EntityMemory {
     pub(super) unsaved: HashSet<u32>,
     /// Entities of types Horizon does not simulate, kept per chunk and
     /// written back unchanged.
-    unknown: HashMap<(i32, i32), Vec<Tag>>,
+    pub(super) unknown: HashMap<(i32, i32), Vec<Tag>>,
     /// The compound of orbs, arrows, falling blocks, tridents, crystals and the
     /// dragon as they were loaded, found again by type and position (one that
     /// has moved since loading is saved afresh); their UUIDs are in `uuids`.
-    anon: HashMap<(String, [u64; 3]), (Vec3, Tag)>,
+    pub(super) anon: HashMap<(String, [u64; 3]), (Vec3, Tag)>,
     /// UUIDs of the vehicles `restore_saved_vehicle` brought in from the
     /// player's file: their chunk copies must not spawn a second one. Cleared
     /// with the rest when a world closes.
-    restored: HashSet<[i32; 4]>,
+    pub(super) restored: HashSet<[i32; 4]>,
     /// Entities a native mod kept out of the level (`native_entity_join_level`),
     /// counted so `/summon` can fail as vanilla's refused add does.
     pub(super) joins_canceled: u32,
@@ -624,6 +624,28 @@ fn transformation_tag(
     Tag::Compound(t)
 }
 
+pub(super) fn write_inhabited_time(
+    inhabited: &horizon_client::fast_hash::FxHashMap<(i32, i32), i64>,
+    key: (i32, i32),
+    extras: &mut ChunkExtras,
+) {
+    if let Some(&t) = inhabited.get(&key) {
+        extras
+            .root
+            .insert("InhabitedTime".into(), horizon_core::nbt::Tag::Long(t));
+    }
+}
+
+pub(super) fn read_inhabited_time(
+    inhabited: &mut horizon_client::fast_hash::FxHashMap<(i32, i32), i64>,
+    key: (i32, i32),
+    saved: Option<&ChunkExtras>,
+) {
+    if let Some(Tag::Long(t)) = saved.and_then(|s| s.root.get(&"InhabitedTime".into())) {
+        inhabited.insert(key, *t);
+    }
+}
+
 impl Game<'_> {
     /// Saved ticks and the save time for a chunk about to be written.
     pub(super) fn attach_save_data(&self, chunk: &mut Chunk) {
@@ -754,11 +776,7 @@ impl Game<'_> {
                 *age = horizon_core::nbt::Tag::Long(g.age);
             }
         }
-        if let Some(t) = self.world.inhabited.get(&(chunk.x, chunk.z)) {
-            extras
-                .root
-                .insert("InhabitedTime".into(), horizon_core::nbt::Tag::Long(*t));
-        }
+        write_inhabited_time(&self.world.inhabited, (chunk.x, chunk.z), &mut extras);
         chunk.saved = Some(Arc::new(extras));
     }
     /// Register a newly resident chunk with the tick scheduler, with the
@@ -795,12 +813,7 @@ impl Game<'_> {
             }
         }
         // ChunkAccess.inhabitedTime as saved.
-        if let Some(Tag::Long(t)) = saved
-            .as_deref()
-            .and_then(|s| s.root.get(&"InhabitedTime".into()))
-        {
-            self.world.inhabited.insert(key, *t);
-        }
+        read_inhabited_time(&mut self.world.inhabited, key, saved.as_deref());
         let (blocks, fluids) = saved.as_deref().map_or((Vec::new(), Vec::new()), |s| {
             (s.block_ticks.clone(), s.fluid_ticks.clone())
         });
@@ -851,6 +864,21 @@ impl Game<'_> {
                 });
             }
         });
+    }
+    /// Register a chunk returned from a live region transfer (`ChunkMap::take_back` / `lend`)
+    /// with the tick scheduler without overwriting live `inhabited`, `hoppers`,
+    /// `comparator_outputs`, or `moving_pistons` state from stale saved NBT.
+    pub(super) fn register_returned_chunk_ticks(&mut self, key: (i32, i32)) {
+        let pos = ChunkPos::new(key.0, key.1);
+        if self.block_ticks.blocks.chunk(pos).is_none()
+            && self.block_ticks.fluids.chunk(pos).is_none()
+        {
+            let _ = self.block_ticks.add_chunk(
+                pos,
+                ChunkTicks::from_saved(Vec::new()),
+                ChunkTicks::from_saved(Vec::new()),
+            );
+        }
     }
     /// `PistonMovingBlockEntity.loadAdditional`, for a `minecraft:piston`
     /// entity whose block is still a moving piston.
@@ -1024,12 +1052,39 @@ impl Game<'_> {
 
     /// `ShulkerBullet.readAdditionalSaveData`'s `Target`, resolved over the UUID
     /// bridge: the `Who` of the loaded player or mob that UUID names, or `None`
-    /// for one that is not here. Vanilla keeps the UUID and re-resolves it every
-    /// tick; a `Who` can only name an entity in the level, so a target that is
-    /// away leaves the bullet with none and it falls (`ShulkerBullet.tick`).
+    /// for one that is not here. The bullet keeps the UUID itself
+    /// (`Projectile.target_uuid`, read in `spit_or_bullet_from_nbt`) until it
+    /// ticks: `tick_projectiles_now` resolves it at the top of a ticking
+    /// bullet's tick like vanilla's `EntityReference`, and a lookup that
+    /// answers nothing drops the UUID for good (the bullet falls, its save
+    /// writes no `Target`). A bullet saved before its first tick keeps it.
     fn bullet_target(&self, tag: &Tag) -> Option<Who> {
         self.who_by_uuid(entity_nbt::bullet_target(tag)?)
     }
+
+    /// `EntityReference.getEntity` for a bullet's retained `Target` UUID: the
+    /// host player or a loaded mob over the UUID bridge, or a guest placed in
+    /// this level — no mob, so `who_by_uuid` cannot name it; guests are
+    /// matched by UUID directly (`claim_owner`'s guest branch: an admitted
+    /// guest's real UUID comes from the residency table and is never inserted
+    /// into `persist.uuids`). A guest in another dimension is not in this
+    /// level, so the lookup answers nothing and the reference latches away,
+    /// as vanilla's does when `getEntity` finds nobody here.
+    /// `None` names nobody in the level.
+    pub(super) fn bullet_target_who(&self, uuid: [i32; 4]) -> Option<Who> {
+        if let Some(who) = self.who_by_uuid(uuid) {
+            return Some(who);
+        }
+        let ints = horizon_client::lan::playerdata::uuid_ints;
+        let hub = &self.lan.as_ref()?.hub;
+        hub.guests.iter().find_map(|g| {
+            (ints(g.uuid) == uuid && hub.here(g))
+                .then(|| u32::try_from(g.entity_id).ok())
+                .flatten()
+                .map(Who::Mob)
+        })
+    }
+
     /// A saved fireball or wind charge.
     pub(super) fn load_fireball(
         &mut self,
@@ -2721,7 +2776,26 @@ impl Game<'_> {
         self.prune_entity_initializations(&alive);
         self.persist.uuids.retain(|id, _| alive.contains(id));
         self.persist.raw.retain(|id, _| alive.contains(id));
+        self.persist
+            .passenger_slots
+            .retain(|id, _| alive.contains(id));
         self.persist.score_destroyed.retain(|id| alive.contains(id));
+        if self.levels.parked.is_empty() {
+            self.died.retain(|id| alive.contains(id));
+            self.love_cause.retain(|id, _| alive.contains(id));
+            self.last_hurt_by_player.retain(|id, _| alive.contains(id));
+            self.stand_states.retain(|id, _| alive.contains(id));
+        } else {
+            let parked_alive = self.parked_live_entity_ids();
+            let keep = |id: &u32| alive.contains(id) || parked_alive.contains(id);
+            self.died.retain(keep);
+            self.love_cause.retain(|id, _| keep(id));
+            self.last_hurt_by_player.retain(|id, _| keep(id));
+            self.stand_states.retain(|id, _| keep(id));
+        }
+        self.lead_killers
+            .retain(|id, (_, dim)| *dim != self.dim || alive.contains(id));
+        self.portals.entities.retain(|id, _| alive.contains(id));
     }
 
     /// A loaded projectile's `Owner`: living hit credit and vehicle collision identity.

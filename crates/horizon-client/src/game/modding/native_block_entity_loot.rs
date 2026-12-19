@@ -21,12 +21,14 @@ impl Game<'_> {
         }
         // The shapes it published stand beside its data: no data write changes them.
         let shapes_key = horizon_client::containers::SHAPES_KEY;
+        // One that never published any takes a record in the data, as a loaded block entity does.
         let published = match self.world.block_entities.get(&key) {
-            Some(BlockEntity::Mod(current)) => Some(current.clone()),
+            Some(BlockEntity::Mod(current)) if current.shapes_tag().is_some() => {
+                Some(current.clone())
+            }
             _ => None,
         };
-        let has_shapes = published.as_ref().is_some_and(|m| m.shapes().is_some());
-        if has_shapes {
+        if published.is_some() {
             nbt.remove(&shapes_key.into());
         }
         let nbt = Tag::Compound(nbt);
@@ -50,7 +52,9 @@ impl Game<'_> {
                         metadata.insert(key.into(), value.clone());
                     }
                 }
-                if has_shapes && let Some(shapes) = fields.get(&shapes_key.into()) {
+                if published.is_some()
+                    && let Some(shapes) = fields.get(&shapes_key.into())
+                {
                     metadata.insert(shapes_key.into(), shapes.clone());
                 }
             }

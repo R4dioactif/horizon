@@ -304,6 +304,22 @@ fn a_published_shape_is_what_collision_the_outline_and_the_push_out_read() {
                 Some(Default::default()),
                 "the clear is still sent"
             );
+            // Data saved from a block with shapes: one that has published its own, or cleared them,
+            // doesn't take them. One that never has does, and then the same data is no change.
+            let mut payload = horizon_core::nbt::Compound::new();
+            payload.insert("count".into(), horizon_core::nbt::Tag::Int(2));
+            payload.insert(
+                horizon_client::containers::SHAPES_KEY.into(),
+                tag.get(horizon_client::containers::SHAPES_KEY)
+                    .unwrap()
+                    .clone(),
+            );
+            assert_eq!(entity.replace_data(game, payload.clone()), Ok(false));
+            assert_eq!(top(game, half), 65.0, "still cleared");
+            let fresh = handle(game, unpublished);
+            assert_eq!(fresh.replace_data(game, payload.clone()), Ok(true));
+            assert_eq!(top(game, unpublished), 64.5, "the shapes it was given");
+            assert_eq!(fresh.replace_data(game, payload), Ok(false));
 
             // A mod's own field under the key, on a block that publishes nothing, stays its own.
             let key = horizon_client::containers::SHAPES_KEY;

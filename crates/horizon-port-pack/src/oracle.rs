@@ -518,10 +518,16 @@ impl Facts {
         } else {
             block.own_properties(t)?
         };
+        let mut choice = self.choice(block, template, t, allowed);
+        if class != block.vanilla_class() {
+            // Glazed terracotta can't be pulled by a piston; a plain horizontal block can.
+            let reaction = json!("PUSH_PULL");
+            choice.properties.insert("push_reaction".into(), reaction);
+        }
         Some(Choice {
             state_properties,
             default_state,
-            ..self.choice(block, template, t, allowed)
+            ..choice
         })
     }
 
@@ -1217,6 +1223,7 @@ mod tests {
         let any = |_: &str| true;
         let glow = facts.template("m:glow_ore", &any).unwrap();
         assert_eq!(glow.template, "minecraft:diamond_ore");
+        assert!(!glow.properties.contains_key("push_reaction"));
         assert_eq!(
             Value::Object(glow.state_properties),
             json!({"lit": {"type": "boolean"}})
@@ -1239,6 +1246,7 @@ mod tests {
             Value::Object(bridge.state_properties),
             json!({"joined": {"type": "boolean"}})
         );
+        assert_eq!(bridge.properties["push_reaction"], "PUSH_PULL");
         // A name the content format cannot spell is still left out.
         assert_eq!(facts.template("m:bad", &any), None);
     }

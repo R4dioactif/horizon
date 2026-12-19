@@ -272,6 +272,17 @@ impl Block {
             .find(|c| c.starts_with(VANILLA_PACKAGE))
             .map_or("", String::as_str)
     }
+    /// The vanilla class a template must have. No vanilla block is a plain `HorizontalDirectionalBlock`
+    /// (it is abstract); glazed terracotta adds the least to it, and faces the player when placed.
+    fn template_class(&self) -> String {
+        let class = self.vanilla_class();
+        match class.strip_prefix(VANILLA_PACKAGE) {
+            Some(c) if c.ends_with("HorizontalDirectionalBlock") => {
+                class.replace("HorizontalDirectionalBlock", "GlazedTerracottaBlock")
+            }
+            _ => class.to_owned(),
+        }
+    }
     /// Its own class is a mod class: behaviour code the template may not have.
     pub fn custom_class(&self) -> bool {
         self.class
@@ -438,7 +449,7 @@ impl Facts {
     /// `None` when no vanilla block has its class and states.
     pub fn template(&self, id: &str, allowed: &dyn Fn(&str) -> bool) -> Option<Choice> {
         let block = self.blocks.get(id)?;
-        let class = block.vanilla_class();
+        let class = block.template_class();
         let own = block.by_key();
         let ours = block.default_state()?;
         let mut best: Option<(i64, &str, &Block)> = None;
@@ -1174,6 +1185,7 @@ mod tests {
         let cube = json!([[0, 0, 0, 1, 1, 1]]);
         let ore = ["net.minecraft.world.level.block.DropExperienceBlock"];
         let pillar = ["net.minecraft.world.level.block.RotatedPillarBlock"];
+        let horizontal = "net.minecraft.world.level.block.HorizontalDirectionalBlock";
         let s = |h| state(h, "stone", cube.clone());
         let mut column = block(
             &["m.Column", pillar[0]],
@@ -1190,6 +1202,13 @@ mod tests {
                 "m:glow_ore": block(&["m.GlowOre", ore[0]], json!({"lit": ["false", "true"]}),
                     json!({"lit=false": s(3.0), "lit=true": s(3.0)})),
                 "m:column": column,
+                "minecraft:white_glazed_terracotta": block(
+                    &["net.minecraft.world.level.block.GlazedTerracottaBlock", horizontal],
+                    json!({"facing": ["north", "south"]}),
+                    json!({"facing=north": s(1.4), "facing=south": s(1.4)})),
+                "m:bridge": block(&["m.Bridge", horizontal],
+                    json!({"facing": ["north", "south"], "joined": ["false", "true"]}),
+                    json!({"facing=north,joined=false": s(1.0), "facing=south,joined=true": s(1.0)})),
                 "m:bad": block(&["m.Bad", ore[0]], json!({"Mode": ["A"]}), json!({"Mode=A": s(3.0)})),
             },
             "items": {}
@@ -1212,6 +1231,13 @@ mod tests {
         assert_eq!(
             Value::Object(column.default_state),
             json!({"axis": "z", "stage": "1"})
+        );
+        // No vanilla block is a plain horizontal block: the class is abstract.
+        let bridge = facts.template("m:bridge", &any).unwrap();
+        assert_eq!(bridge.template, "minecraft:white_glazed_terracotta");
+        assert_eq!(
+            Value::Object(bridge.state_properties),
+            json!({"joined": {"type": "boolean"}})
         );
         // A name the content format cannot spell is still left out.
         assert_eq!(facts.template("m:bad", &any), None);

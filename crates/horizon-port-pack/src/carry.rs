@@ -2097,6 +2097,31 @@ fn recipe_results(recipe: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// The items a recipe takes, in any of vanilla's ingredient keys: a bare id, an object's `item`, or
+/// a list or pattern map of them. A `#tag` isn't an item.
+fn recipe_ingredients(recipe: &Value) -> Vec<&str> {
+    fn items<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::String(item) if !item.starts_with('#') => out.push(item),
+            Value::Array(list) => list.iter().for_each(|v| items(v, out)),
+            Value::Object(map) => out.extend(map.get("item").and_then(Value::as_str)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for key in ["ingredient", "ingredients", "base", "addition", "template"] {
+        items(&recipe[key], &mut out);
+    }
+    for symbol in recipe["key"]
+        .as_object()
+        .into_iter()
+        .flat_map(|key| key.values())
+    {
+        items(symbol, &mut out);
+    }
+    out
+}
+
 /// The items a loot table names: its item entries, `set_item`'s item and the item predicates'
 /// `items`, at any depth. A `#tag` isn't an item.
 fn loot_items<'a>(table: &'a Value, out: &mut Vec<&'a str>) {
@@ -2125,7 +2150,7 @@ fn loot_items<'a>(table: &'a Value, out: &mut Vec<&'a str>) {
     }
 }
 
-/// Moves the recipes whose result is an undeclared item of the mod's own namespaces, and the
+/// Moves the recipes making or taking an undeclared item of the mod's own namespaces, and the
 /// loot tables naming one, from `inside` to `outside` ([`Report::recipes_unregistered`],
 /// [`Report::loot_tables_unregistered`]). The declared items are the blocks with their item and
 /// the items under `data/<id>/horizon/`.
@@ -2179,6 +2204,7 @@ fn unregistered_files(
                 let mut items = Vec::new();
                 if kind == "recipe" {
                     items = recipe_results(&file);
+                    items.extend(recipe_ingredients(&file));
                 } else {
                     loot_items(&file, &mut items);
                 }
@@ -3890,6 +3916,14 @@ mod tests {
                     br#"{"type": "example:crushing", "ingredients": [{"item": "example:dust"}], "result": {"id": "example:ghost"}, "processing_time": 10}"#,
                 ),
                 (
+                    "data/example/recipe/from_ghost.json",
+                    br#"{"type": "minecraft:crafting_shapeless", "ingredients": [{"item": "example:ghost"}], "result": {"id": "example:dust"}}"#,
+                ),
+                (
+                    "data/example/recipe/shaped_ghost.json",
+                    br##"{"type": "minecraft:crafting_shaped", "pattern": ["#"], "key": {"#": {"item": "example:ghost"}}, "result": {"id": "example:dust"}}"##,
+                ),
+                (
                     "data/example/recipe/other.json",
                     br#"{"type": "other:crushing", "ingredients": [{"item": "example:dust"}], "result": {"id": "example:dust"}, "time": 10}"#,
                 ),
@@ -3900,7 +3934,11 @@ mod tests {
         assert_eq!((report.machines, report.machine_recipes), (1, 2));
         assert_eq!(
             report.recipes_unregistered,
-            ["data/example/recipe/crushing/ghost.json"]
+            [
+                "data/example/recipe/crushing/ghost.json",
+                "data/example/recipe/from_ghost.json",
+                "data/example/recipe/shaped_ghost.json",
+            ]
         );
         // Converted machine recipes are no longer reported as kept unknown types.
         assert!(

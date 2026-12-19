@@ -19,6 +19,16 @@ impl Game<'_> {
         for field in ["id", "x", "y", "z"] {
             nbt.remove(&field.into());
         }
+        // The shapes it published stand beside its data: no data write changes them.
+        let shapes_key = horizon_client::containers::SHAPES_KEY;
+        let published = match self.world.block_entities.get(&key) {
+            Some(BlockEntity::Mod(current)) => Some(current.clone()),
+            _ => None,
+        };
+        let has_shapes = published.as_ref().is_some_and(|m| m.shapes().is_some());
+        if has_shapes {
+            nbt.remove(&shapes_key.into());
+        }
         let nbt = Tag::Compound(nbt);
         if horizon_client::nbt_path::too_deep(&nbt, 0) {
             return Ok(false);
@@ -40,6 +50,9 @@ impl Game<'_> {
                         metadata.insert(key.into(), value.clone());
                     }
                 }
+                if has_shapes && let Some(shapes) = fields.get(&shapes_key.into()) {
+                    metadata.insert(shapes_key.into(), shapes.clone());
+                }
             }
             Tag::Compound(metadata)
         } else {
@@ -52,6 +65,11 @@ impl Game<'_> {
         self.journal_block_entity(key);
         if !self.load_block_entity_data(key, &merged) {
             return Ok(false);
+        }
+        if let Some(old) = &published
+            && let Some(BlockEntity::Mod(new)) = self.world.block_entities.get_mut(&key)
+        {
+            new.keep_shapes_of(old);
         }
         if send {
             self.block_entity_updated(key);

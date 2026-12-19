@@ -121,6 +121,9 @@ pub struct Report {
     /// left out), moved to `outside/`: vanilla refuses a recipe for an unknown item, and the
     /// game would craft air.
     pub recipes_unregistered: Vec<String>,
+    /// Loot tables naming one of the mod's own items that isn't declared, moved to `outside/`:
+    /// vanilla refuses the registry for one unknown item, and no world opens.
+    pub loot_tables_unregistered: Vec<String>,
     /// Recipes whose NeoForge conditions don't pass (the oracle didn't load them), in `outside/`.
     pub recipes_off: Vec<String>,
     pub item_definitions_added: usize,
@@ -1958,7 +1961,7 @@ pub fn carry(
     }
     let owned: Vec<String> = owned.iter().map(|n| n.to_string()).collect();
     let owned: Vec<&str> = owned.iter().map(String::as_str).collect();
-    unregistered_recipes(&inside, &outside, id, &owned, &mut report)?;
+    unregistered_files(&inside, &outside, id, &owned, &mut report)?;
     // A mod's own processing recipes become machine declarations the game ticks
     // from when no native mod claims the block (`horizon/machine/`). A recipe
     // moved to `outside/` above leaves its machine out too.
@@ -2094,10 +2097,39 @@ fn recipe_results(recipe: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Moves the recipes whose result is an undeclared item of the mod's own namespaces from
-/// `inside` to `outside` ([`Report::recipes_unregistered`]). The declared items are the blocks
-/// with their item and the items under `data/<id>/horizon/`.
-fn unregistered_recipes(
+/// The items a loot table names: its item entries, `set_item`'s item and the item predicates'
+/// `items`, at any depth. A `#tag` isn't an item.
+fn loot_items<'a>(table: &'a Value, out: &mut Vec<&'a str>) {
+    match table {
+        Value::Array(list) => list.iter().for_each(|v| loot_items(v, out)),
+        Value::Object(map) => {
+            let is = |key: &str, kind: &str| {
+                map.get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v.strip_prefix("minecraft:").unwrap_or(v) == kind)
+            };
+            if is("type", "item") {
+                out.extend(map.get("name").and_then(Value::as_str));
+            }
+            if is("type", "set_item") || is("function", "set_item") {
+                out.extend(map.get("item").and_then(Value::as_str));
+            }
+            match map.get("items") {
+                Some(Value::String(item)) => out.push(item),
+                Some(Value::Array(items)) => out.extend(items.iter().filter_map(Value::as_str)),
+                _ => {}
+            }
+            map.values().for_each(|v| loot_items(v, out));
+        }
+        _ => {}
+    }
+}
+
+/// Moves the recipes whose result is an undeclared item of the mod's own namespaces, and the
+/// loot tables naming one, from `inside` to `outside` ([`Report::recipes_unregistered`],
+/// [`Report::loot_tables_unregistered`]). The declared items are the blocks with their item and
+/// the items under `data/<id>/horizon/`.
+fn unregistered_files(
     inside: &Path,
     outside: &Path,
     id: &str,
@@ -2126,9 +2158,11 @@ fn unregistered_recipes(
             }
         }
     }
-    for ns in owned {
-        let dir = inside.join(format!("data/{ns}/recipe"));
-        let mut stack = vec![dir.clone()];
+    let folders = owned
+        .iter()
+        .flat_map(|ns| ["recipe", "loot_table"].map(|kind| (ns, kind)));
+    for (ns, kind) in folders {
+        let mut stack = vec![inside.join(format!("data/{ns}/{kind}"))];
         while let Some(d) = stack.pop() {
             for f in fs::read_dir(&d).into_iter().flatten().flatten() {
                 let path = f.path();
@@ -2136,20 +2170,21 @@ fn unregistered_recipes(
                     stack.push(path);
                     continue;
                 }
-                let Some(recipe) = fs::read(&path)
+                let Some(file) = fs::read(&path)
                     .ok()
                     .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
                 else {
                     continue;
                 };
-                let results = recipe_results(&recipe);
-                if results.is_empty() {
-                    continue;
+                let mut items = Vec::new();
+                if kind == "recipe" {
+                    items = recipe_results(&file);
+                } else {
+                    loot_items(&file, &mut items);
                 }
-                let unknown = results.iter().any(|result| {
-                    result
-                        .split_once(':')
-                        .is_some_and(|(n, _)| owned.contains(&n) && !declared.contains(*result))
+                let unknown = items.iter().any(|item| {
+                    item.split_once(':')
+                        .is_some_and(|(n, _)| owned.contains(&n) && !declared.contains(*item))
                 });
                 if !unknown {
                     continue;
@@ -2161,13 +2196,17 @@ fn unregistered_recipes(
                 }
                 fs::rename(&path, &to).map_err(|e| format!("{}: {e}", to.display()))?;
                 report.copied = report.copied.saturating_sub(1);
-                report
-                    .recipes_unregistered
-                    .push(rel.to_string_lossy().replace('\\', "/"));
+                let moved = if kind == "recipe" {
+                    &mut report.recipes_unregistered
+                } else {
+                    &mut report.loot_tables_unregistered
+                };
+                moved.push(rel.to_string_lossy().replace('\\', "/"));
             }
         }
     }
     report.recipes_unregistered.sort();
+    report.loot_tables_unregistered.sort();
     Ok(())
 }
 
@@ -3745,6 +3784,79 @@ mod tests {
         assert_eq!(blocks, ["gem:gem_block", "gem:gem_door"]);
         assert_eq!(content.items.len(), 1);
         assert_eq!(content.items[0].id, "gem:gem");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A loot table naming an item the carry left out stays outside, wherever it names it;
+    /// tables with only declared items, vanilla's items or tags are carried.
+    #[test]
+    fn loot_tables_naming_an_undeclared_item_stay_outside() {
+        let dir = temp_dir("loot-unregistered");
+        let jar = dir.join("loot.jar");
+        let entry = |name: &str, more: &str| {
+            String::from(
+                r#"{"type": "minecraft:block", "pools": [{"rolls": 1, "entries": [{"type": "minecraft:alternatives", "children": [{"type": "minecraft:item", "name": "NAME"MORE}]}]}]}"#
+            )
+            .replace("NAME", name)
+            .replace("MORE", more)
+        };
+        let tool = |items: &str| {
+            String::from(
+                r#", "conditions": [{"condition": "minecraft:match_tool", "predicate": {"items": ITEMS}}]"#
+            )
+            .replace("ITEMS", items)
+        };
+        let set = r#", "functions": [{"function": "minecraft:set_item", "item": "example:ghost"}]"#;
+        let tables = [
+            ("dust", entry("example:dust", ""), true),
+            ("dirt", entry("minecraft:dirt", ""), true),
+            (
+                "tagged",
+                entry("example:dust", &tool("\"#example:ghost\"")),
+                true,
+            ),
+            ("ghost", entry("example:ghost", ""), false),
+            ("nested/set", entry("example:dust", set), false),
+            (
+                "tool",
+                entry("example:dust", &tool("\"example:ghost\"")),
+                false,
+            ),
+            (
+                "tools",
+                entry("example:dust", &tool("[\"example:ghost\"]")),
+                false,
+            ),
+        ]
+        .map(|(name, table, kept)| {
+            (
+                format!("data/example/loot_table/blocks/{name}.json"),
+                table,
+                kept,
+            )
+        });
+        let mut files: Vec<(&str, &[u8])> = vec![(
+            "assets/example/models/item/dust.json",
+            br#"{"parent": "minecraft:item/generated"}"#,
+        )];
+        files.extend(
+            tables
+                .iter()
+                .map(|(name, table, _)| (name.as_str(), table.as_bytes())),
+        );
+        write_jar(&jar, &files);
+        let out = dir.join("out");
+        let report = carry_alone(&jar, &out).unwrap();
+        for (name, _, kept) in &tables {
+            assert_eq!(out.join("carry").join(name).exists(), *kept, "{name}");
+            assert_eq!(out.join("outside").join(name).exists(), !kept, "{name}");
+            assert_eq!(
+                report.loot_tables_unregistered.contains(name),
+                !kept,
+                "{name}"
+            );
+        }
+        assert!(report.recipes_unregistered.is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 

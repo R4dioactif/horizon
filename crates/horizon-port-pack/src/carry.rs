@@ -649,11 +649,7 @@ pub fn upgrade_loot(v: &mut Value) {
                 o.insert("condition".to_owned(), one);
             }
             if let Some(Value::Array(mut list)) = o.remove("functions") {
-                for f in &mut list {
-                    rename_kind(f, "function");
-                    type_function_numbers(f);
-                    upgrade_loot(f);
-                }
+                list.iter_mut().for_each(upgrade_function);
                 o.insert("modifier".to_owned(), Value::Array(list));
             }
             for (k, x) in o.iter_mut() {
@@ -664,6 +660,36 @@ pub fn upgrade_loot(v: &mut Value) {
         }
         _ => {}
     }
+}
+
+/// One 1.21.1 loot function in 26.3's shape. 26.3 has no `minecraft:reference`: a
+/// function naming an item modifier file is that file's id (one with its own
+/// conditions has no such form, and stays). A `minecraft:sequence` keeps its steps in
+/// `functions`, where every other list of functions is a `modifier`.
+fn upgrade_function(f: &mut Value) {
+    rename_kind(f, "function");
+    let kind = f["type"].as_str().unwrap_or_default();
+    match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+        "reference" if f.get("conditions").is_none() => {
+            if let Some(name) = f.get("name").filter(|n| n.is_string()) {
+                *f = name.clone();
+                return;
+            }
+        }
+        "sequence" => {
+            if let Some(Value::Array(mut steps)) =
+                f.as_object_mut().and_then(|o| o.remove("functions"))
+            {
+                steps.iter_mut().for_each(upgrade_function);
+                upgrade_loot(f);
+                f["functions"] = Value::Array(steps);
+                return;
+            }
+        }
+        _ => {}
+    }
+    type_function_numbers(f);
+    upgrade_loot(f);
 }
 
 /// A number provider in 26.3's shape, in place. 1.21.1 read a `{min, max}`
@@ -789,6 +815,17 @@ fn upgrade_condition(c: &mut Value) {
     {
         *c = name.clone();
         return;
+    }
+    // 26.3 folded LootItemBlockStatePropertyCondition into `match_block`, a block predicate.
+    if c["type"] == "minecraft:block_state_property"
+        && let Some(o) = c.as_object_mut()
+    {
+        o.insert("type".to_owned(), json!("minecraft:match_block"));
+        for (old, new) in [("block", "blocks"), ("properties", "state")] {
+            if let Some(v) = o.remove(old) {
+                o.insert(new.to_owned(), v);
+            }
+        }
     }
     if let Some(term) = c.get_mut("term") {
         upgrade_condition(term);
@@ -3189,6 +3226,54 @@ mod tests {
         );
     }
 
+    /// 26.3 has neither `block_state_property` nor a `reference` function, and refuses to open a
+    /// world over a table naming one; a `sequence` keeps its steps in `functions`.
+    #[test]
+    fn loot_names_26_3_dropped_are_rewritten() {
+        let state = |old: bool| {
+            if old {
+                json!({"condition": "block_state_property", "block": "m:crop", "properties": {"age": {"min": "3"}}})
+            } else {
+                json!({"type": "minecraft:match_block", "blocks": "m:crop", "state": {"age": {"min": "3"}}})
+            }
+        };
+        let mut table = json!({"pools": [{"rolls": 1.0, "entries": [],
+            "conditions": [{"condition": "minecraft:inverted", "term": state(true)}]},
+            {"rolls": 1.0, "entries": [],
+            "conditions": [{"condition": "minecraft:any_of", "terms": [state(true),
+                {"condition": "minecraft:block_state_property", "block": "m:crop"}]}]}],
+            "functions": [{"function": "minecraft:reference", "name": "m:double_it"},
+                {"function": "reference", "name": "m:bare"},
+                {"function": "minecraft:sequence", "functions": [
+                    {"function": "minecraft:reference", "name": "m:inner"},
+                    {"function": "minecraft:set_count", "count": 2.0, "conditions": [state(true)]}]}]});
+        upgrade_loot(&mut table);
+        assert_eq!(
+            table["pools"][0]["condition"],
+            json!({"type": "minecraft:inverted", "term": state(false)})
+        );
+        assert_eq!(
+            table["pools"][1]["condition"]["terms"],
+            json!([state(false), {"type": "minecraft:match_block", "blocks": "m:crop"}])
+        );
+        assert_eq!(
+            table["modifier"],
+            json!(["m:double_it", "m:bare", {"type": "minecraft:sequence", "functions": ["m:inner",
+                {"type": "minecraft:set_count", "count": 2.0, "condition": state(false)}]}])
+        );
+        let done = table.clone();
+        upgrade_loot(&mut table);
+        assert_eq!(table, done, "a table already in 26.3's shape is left alone");
+        // A conditional reference has no 26.3 form as a bare id: its condition must not be lost.
+        let mut conditional = json!({"functions": [{"function": "minecraft:reference", "name": "m:x",
+            "conditions": [{"condition": "minecraft:survives_explosion"}]}]});
+        upgrade_loot(&mut conditional);
+        assert_eq!(
+            conditional["modifier"][0]["condition"],
+            json!({"type": "minecraft:survives_explosion"})
+        );
+    }
+
     #[test]
     fn upgrades_loot_tables() {
         let mut slab = json!({"type": "minecraft:block", "pools": [{"rolls": 1.0, "entries": [{
@@ -3201,8 +3286,8 @@ mod tests {
         assert_eq!(
             slab["pools"][0]["entries"][0]["modifier"][0],
             json!({"type": "minecraft:set_count", "count": 2.0, "add": false,
-                "condition": {"type": "minecraft:block_state_property", "block": "m:slab",
-                    "properties": {"type": "double"}}})
+                "condition": {"type": "minecraft:match_block", "blocks": "m:slab",
+                    "state": {"type": "double"}}})
         );
         let silk = json!({"condition": "minecraft:match_tool", "predicate": {"predicates": {
             "minecraft:enchantments": [{"enchantments": "minecraft:silk_touch", "levels": {"min": 1}}]}}});

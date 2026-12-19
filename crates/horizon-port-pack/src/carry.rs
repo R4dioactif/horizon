@@ -2123,7 +2123,7 @@ fn recipe_ingredients(recipe: &Value) -> Vec<&str> {
 }
 
 /// The items a loot table names: its item entries, `set_item`'s item and the item predicates'
-/// `items`, at any depth. A `#tag` isn't an item.
+/// `items`, at any depth. A `#tag` isn't an item, and custom data isn't read: its keys are the mod's.
 fn loot_items<'a>(table: &'a Value, out: &mut Vec<&'a str>) {
     match table {
         Value::Array(list) => list.iter().for_each(|v| loot_items(v, out)),
@@ -2144,7 +2144,13 @@ fn loot_items<'a>(table: &'a Value, out: &mut Vec<&'a str>) {
                 Some(Value::Array(items)) => out.extend(items.iter().filter_map(Value::as_str)),
                 _ => {}
             }
-            map.values().for_each(|v| loot_items(v, out));
+            let sets_data = is("type", "set_custom_data") || is("function", "set_custom_data");
+            for (key, v) in map {
+                let custom = key.strip_prefix("minecraft:").unwrap_or(key) == "custom_data";
+                if !custom && !(sets_data && key == "tag") {
+                    loot_items(v, out);
+                }
+            }
         }
         _ => {}
     }
@@ -2164,22 +2170,28 @@ fn unregistered_files(
     let decl = inside.join(format!("data/{id}/horizon"));
     let mut declared = BTreeSet::new();
     for kind in ["block", "item"] {
-        for f in fs::read_dir(decl.join(kind))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let path = f.path();
-            let Some(name) = path.file_stem().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            let has_item = kind == "item"
-                || fs::read(&path)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                    .is_none_or(|v| v["item"] != json!(false));
-            if has_item {
-                declared.insert(format!("{id}:{name}"));
+        let root = decl.join(kind);
+        let mut stack = vec![root.clone()];
+        while let Some(d) = stack.pop() {
+            for f in fs::read_dir(&d).into_iter().flatten().flatten() {
+                let path = f.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                // A declaration in a folder has the folder in its id, as the content loader reads it.
+                let rel = path.with_extension("");
+                let Some(name) = rel.strip_prefix(&root).ok().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let has_item = kind == "item"
+                    || fs::read(&path)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                        .is_none_or(|v| v["item"] != json!(false));
+                if has_item {
+                    declared.insert(format!("{id}:{}", name.replace('\\', "/")));
+                }
             }
         }
     }
@@ -3833,6 +3845,8 @@ mod tests {
             .replace("ITEMS", items)
         };
         let set = r#", "functions": [{"function": "minecraft:set_item", "item": "example:ghost"}]"#;
+        // Custom data is the mod's own: an `items` in it isn't a predicate's.
+        let data = r#", "functions": [{"function": "minecraft:set_components", "components": {"minecraft:custom_data": {"items": "example:ghost"}}}, {"function": "minecraft:set_custom_data", "tag": {"items": "example:ghost"}}]"#;
         let tables = [
             ("dust", entry("example:dust", ""), true),
             ("dirt", entry("minecraft:dirt", ""), true),
@@ -3841,6 +3855,8 @@ mod tests {
                 entry("example:dust", &tool("\"#example:ghost\"")),
                 true,
             ),
+            ("folder", entry("example:materials/dust", ""), true),
+            ("data", entry("example:dust", data), true),
             ("ghost", entry("example:ghost", ""), false),
             ("nested/set", entry("example:dust", set), false),
             (
@@ -3861,10 +3877,11 @@ mod tests {
                 kept,
             )
         });
-        let mut files: Vec<(&str, &[u8])> = vec![(
-            "assets/example/models/item/dust.json",
-            br#"{"parent": "minecraft:item/generated"}"#,
-        )];
+        let model: &[u8] = br#"{"parent": "minecraft:item/generated"}"#;
+        let mut files = vec![
+            ("assets/example/models/item/dust.json", model),
+            ("assets/example/models/item/materials/dust.json", model),
+        ];
         files.extend(
             tables
                 .iter()

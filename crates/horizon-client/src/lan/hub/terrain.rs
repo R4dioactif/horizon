@@ -403,9 +403,10 @@ impl Hub {
         if world.block_entities.contains_key(&(x, y, z))
             && let Some(guest) = self.guest(conn)
         {
+            let block = (self.config.dimension.as_str().into(), [x, y, z]);
             let mut corrected = guest.corrected_blocks.borrow_mut();
-            if !corrected.contains(&[x, y, z]) {
-                corrected.push([x, y, z]);
+            if !corrected.contains(&block) {
+                corrected.push(block);
             }
         }
     }

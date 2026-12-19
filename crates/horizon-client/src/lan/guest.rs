@@ -700,8 +700,9 @@ pub struct Guest {
     /// The last action sequence to acknowledge at the next tick (-1: none).
     pub ack_up_to: std::cell::Cell<i32>,
     /// The blocks this client was told it got wrong since the last tick (`send_block_correction`).
-    /// Their block entities are sent after the acknowledgement.
-    pub corrected_blocks: std::cell::RefCell<Vec<[i32; 3]>>,
+    /// Their block entities are sent after the acknowledgement. Each is of the level named: one
+    /// left over when the player changes level is not the new level's block.
+    pub corrected_blocks: std::cell::RefCell<Vec<(horizon_core::LevelName, [i32; 3])>>,
     /// The locator bar's `waypoint_transmit_range` and `waypoint_receive_range` of the body (None each
     /// without the attribute), as read when its attributes had the revision given
     /// (`lan_waypoints::guest_waypoint_attributes`).

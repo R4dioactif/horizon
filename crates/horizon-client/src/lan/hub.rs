@@ -7079,20 +7079,26 @@ impl Hub {
     ///
     /// A client that predicted a break dropped the block's block entity with it, and ignores
     /// block entity data until the acknowledgement puts the block back, with a new, empty one.
-    /// So a refused break's block entity goes out again here, after the acknowledgement. NeoForge's
+    /// So a refused break's block entity goes out again here, after the acknowledgement, and its
+    /// synced attachments with the next `flush_attachment_sync`. NeoForge's
     /// client asks `onDestroyedByPlayer` itself and never predicts such a break; ours can't.
-    pub(super) fn send_acknowledgements(&self, world: &World) {
+    pub(super) fn send_acknowledgements(&mut self, world: &World) {
+        let mut snapshots = Vec::new();
         for g in self.guests.iter().filter(|g| self.here(g)) {
             let sequence = g.ack_up_to.replace(-1);
             if sequence >= 0 {
                 g.send(&C::BlockChangedAck(play::BlockChangedAck { sequence }));
             }
-            for pos in g.corrected_blocks.take() {
-                if let Some(data) = self.corrected_block_entity(g, world, pos) {
+            for (level, pos) in g.corrected_blocks.take() {
+                if g.placed_in(&level)
+                    && let Some(data) = self.corrected_block_entity(g, world, pos)
+                {
                     g.send(&data);
+                    queue_snapshots(&mut snapshots, g.uuid, [Holder::BlockEntity(pos)]);
                 }
             }
         }
+        self.attachment_snapshots.append(&mut snapshots);
     }
 
     /// Acknowledge a block interaction (ClientboundBlockChangedAckPacket).

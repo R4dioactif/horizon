@@ -922,3 +922,34 @@ fn break_reveal_does_not_insert_stale_reveals_across_view_redefinition_or_switch
         Some(1)
     );
 }
+
+#[test]
+fn a_corrected_blocks_entity_goes_out_after_the_acknowledgement() {
+    let (mut hub, rx, mut world) = setup();
+    wait_for_chunks(&mut hub, &mut world, &rx.iter().collect::<Vec<_>>());
+    // Player 3 sees every block; player 1's terrain view hides the machine as stone.
+    for conn in [1, 3] {
+        hub.ack(conn, 7);
+        hub.send_block_correction(conn, &world, MACHINE);
+        hub.send_block_correction(conn, &world, MACHINE);
+        // A block without a block entity is corrected by its state alone.
+        hub.send_block_correction(conn, &world, [16, 64, 1]);
+    }
+    let corrections = drain(&rx[2]);
+    assert_eq!(corrections.len(), 3);
+    assert!(corrections.iter().all(|p| matches!(p, C::BlockUpdate(_))));
+    drain(&rx[0]);
+
+    hub.send_acknowledgements(&world);
+    // The client ignores the data until the acknowledgement has put the block back.
+    assert!(
+        matches!(&drain(&rx[2])[..], [C::BlockChangedAck(ack), C::BlockEntityData(data)]
+            if ack.sequence == 7 && data.pos == MACHINE)
+    );
+    assert!(matches!(&drain(&rx[0])[..], [C::BlockChangedAck(_)]));
+    assert!(drain(&rx[1]).is_empty());
+
+    // Sent once.
+    hub.send_acknowledgements(&world);
+    assert!(rx.iter().all(|rx| drain(rx).is_empty()));
+}

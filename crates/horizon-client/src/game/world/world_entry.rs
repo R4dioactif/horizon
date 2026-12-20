@@ -5,6 +5,9 @@ use horizon_client::block_transform::Transformers;
 use horizon_client::lan::data::world::Definitions;
 use horizon_client::mobs::{sulfur_cube, trial_spawner};
 
+/// A dimension type, its timelines by name, and the environment they make.
+type BoundType = (serde_json::Value, Vec<String>, Environment);
+
 /// `RegistryDataLoader.WORLDGEN_REGISTRIES` are frozen for the server lifetime,
 /// unlike recipes and loot. A reload shares this exact set with the old tables.
 pub(super) struct BoundWorld {
@@ -13,10 +16,10 @@ pub(super) struct BoundWorld {
     pub(super) markers: HashMap<String, HashMap<String, chat::TimeMarker>>,
     pub(super) tests: test_instances::Tests,
     transformers: Transformers,
-    environments: HashMap<String, (serde_json::Value, Vec<String>, Environment)>,
+    environments: HashMap<String, BoundType>,
     /// The levels whose stem writes its dimension type out. Such a type has no id of its own and
     /// goes by its level's, which can also be a registered type's (`minecraft:overworld`).
-    inline_environments: HashMap<String, Environment>,
+    inline_environments: HashMap<String, BoundType>,
     spawners: Arc<trial_spawner::Configs>,
     sulfur: Arc<sulfur_cube::Archetypes>,
 }
@@ -89,7 +92,7 @@ impl Game<'_> {
                 .res
                 .environment_of(&level)
                 .with_timelines(json, &layers, &[])?;
-            inline_environments.insert(level, environment);
+            inline_environments.insert(level, (json.clone(), ids, environment));
         }
         let mut markers = HashMap::new();
         for (id, file) in files.entries("timeline") {
@@ -164,7 +167,7 @@ impl Game<'_> {
         {
             let bound = &tables.bound;
             let name = &self.dimension_type_of(dim).id;
-            if let Some((json, layers, _)) = bound.environments.get(name) {
+            if let Some((json, layers, _)) = bound.level_type(dim.id(), name) {
                 let base: Vec<_> = layers.iter().map(|id| &bound.files.timelines[id]).collect();
                 let extra: Vec<_> = ids.iter().map(|id| &bound.files.timelines[id]).collect();
                 let env = self
@@ -186,7 +189,7 @@ impl BoundWorld {
     pub(super) fn publish_level(&self, key: horizon_core::LevelKey) {
         use horizon_world::dimension_type::DimensionFacts;
         let facts = DimensionFacts::of_level(key);
-        let Some((json, names, _)) = self.environments.get(&facts.id) else {
+        let Some((json, names, _)) = self.level_type(key.id(), &facts.id) else {
             return;
         };
         let clock = json["default_clock"]
@@ -201,9 +204,15 @@ impl BoundWorld {
     }
 
     pub(super) fn environment(&self, level: &str, dimension_type: &str) -> Option<&Environment> {
+        self.level_type(level, dimension_type)
+            .map(|(_, _, environment)| environment)
+    }
+
+    /// The type of `level`: the one its stem writes out, or the registered `dimension_type`.
+    fn level_type(&self, level: &str, dimension_type: &str) -> Option<&BoundType> {
         self.inline_environments
             .get(level)
-            .or_else(|| self.environments.get(dimension_type).map(|(_, _, env)| env))
+            .or_else(|| self.environments.get(dimension_type))
     }
 }
 

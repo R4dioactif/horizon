@@ -126,6 +126,7 @@ fn local_difficulty_in_the_end_runs_on_the_overworld_clock() {
 #[test]
 #[ignore = "daily"]
 fn a_custom_levels_biome_sets_its_moon() {
+    let _levels = crate::game::world_loading::dimension_facts_test_lock();
     let previous_extra = Dim::snapshot_extras();
     Dim::add_extra("test:moonless_pocket");
     horizon_client::environment::Environment::set_level_attributes(vec![(
@@ -173,17 +174,21 @@ fn a_custom_levels_biome_sets_its_moon() {
 
 /// A level stem can write its dimension type out instead of naming one (a customised world preset
 /// does). The level then reads that type's attributes, not those of the registered type that goes
-/// by the level's name.
+/// by the level's name. This one leaves out its timelines and clock, so the level has neither.
 #[test]
 #[ignore = "daily"]
 fn an_overworld_stems_inline_type_sets_its_clouds() {
     use horizon_client::environment::Environment;
+    use horizon_world::dimension_type::DimensionFacts;
     let mut resources = None;
     let mut game = server_game(&mut resources);
     let file = game.options.resources.join("data/minecraft/dimension_type/overworld.json");
     let mut inline: serde_json::Value =
         serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     inline["attributes"]["minecraft:visual/cloud_height"] = serde_json::json!(480.0);
+    let fields = inline.as_object_mut().unwrap();
+    assert!(fields.remove("timelines").is_some() && fields.remove("default_clock").is_some());
+    let _levels = crate::game::world_loading::dimension_facts_test_lock();
     Environment::set_level_attributes(vec![("minecraft:overworld".to_owned(), inline)]);
     let root = game.options.resources.clone();
     let stack = game.reload_datapacks(false, &[]).unwrap();
@@ -196,4 +201,13 @@ fn an_overworld_stems_inline_type_sets_its_clouds() {
     };
     assert_eq!(clouds(&game, Dim::Overworld), 480.0);
     assert_eq!(clouds(&game, Dim::Nether), 192.33, "the Nether keeps its registered type");
+    game.set_test_timelines(Dim::Overworld, Some(Vec::new()));
+    assert_eq!(clouds(&game, Dim::Overworld), 480.0, "under a test's timelines as well");
+
+    let key = horizon_core::LevelKey::parse("minecraft:overworld").unwrap();
+    game.world_tables.as_ref().unwrap().bound.publish_level(key);
+    let facts = DimensionFacts::of_level(key);
+    let (timelines, clock) = (facts.timelines.clone(), facts.default_clock.clone());
+    DimensionFacts::set_levels(Vec::new());
+    assert_eq!((timelines, clock), (Vec::new(), None));
 }

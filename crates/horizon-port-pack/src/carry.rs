@@ -2219,7 +2219,8 @@ fn own_components(v: &Value, owned: &[&str]) -> bool {
             {
                 return false;
             }
-            let own = key == "components"
+            // `minecraft:components`: an entity predicate's, as `upgrade_entity_predicate` writes it.
+            let own = key.strip_prefix("minecraft:").unwrap_or(key) == "components"
                 && v.as_object().is_some_and(|patch| {
                     patch.keys().any(|id| {
                         id.trim_start_matches('!')
@@ -3988,7 +3989,7 @@ mod tests {
         let dir = temp_dir("own-components");
         let jar = dir.join("own-components.jar");
         let model: &[u8] = br#"{"parent": "minecraft:item/generated"}"#;
-        let files: [(&str, &[u8], bool); 8] = [
+        let files: [(&str, &[u8], bool); 9] = [
             (
                 "data/example/recipe/filled.json",
                 br#"{"type": "minecraft:crafting_shapeless", "ingredients": ["minecraft:glass_bottle"], "result": {"id": "example:bottle", "components": {"example:contents": {"amount": 250}}}}"#,
@@ -4023,6 +4024,11 @@ mod tests {
                 "data/example/loot_table/blocks/tagged.json",
                 br#"{"type": "minecraft:block", "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "example:bottle", "functions": [{"function": "minecraft:set_custom_data", "tag": {"components": {"example:contents": 1}}}]}]}]}"#,
                 true,
+            ),
+            (
+                "data/example/loot_table/blocks/sheared.json",
+                br#"{"type": "minecraft:block", "pools": [{"rolls": 1, "conditions": [{"condition": "minecraft:entity_properties", "entity": "this", "predicate": {"components": {"example:contents": {}}}}], "entries": [{"type": "minecraft:item", "name": "example:bottle"}]}]}"#,
+                false,
             ),
             (
                 "data/example/loot_table/blocks/plain.json",

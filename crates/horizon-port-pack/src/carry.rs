@@ -2124,6 +2124,12 @@ fn manifest_version(version: &str) -> String {
         .map(|n| if n.is_empty() { "0".to_owned() } else { n })
         .collect::<Vec<_>>()
         .join(".");
+    // A number too large for the game's reader (over u64) keeps only the build metadata.
+    let core = if parse_version(&core).is_ok() {
+        core
+    } else {
+        "0.0.0".to_owned()
+    };
     let build: String = version
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -2202,6 +2208,17 @@ fn own_components(v: &Value, owned: &[&str]) -> bool {
     match v {
         Value::Array(list) => list.iter().any(|v| own_components(v, owned)),
         Value::Object(map) => map.iter().any(|(key, v)| {
+            // Custom data is opaque NBT, not a patch (as in `loot_items`).
+            let sets_data = ["function", "type"].iter().any(|k| {
+                map.get(*k)
+                    .and_then(Value::as_str)
+                    .is_some_and(|f| f.strip_prefix("minecraft:").unwrap_or(f) == "set_custom_data")
+            });
+            if key.strip_prefix("minecraft:").unwrap_or(key) == "custom_data"
+                || (sets_data && key == "tag")
+            {
+                return false;
+            }
             let own = key == "components"
                 && v.as_object().is_some_and(|patch| {
                     patch.keys().any(|id| {
@@ -3971,7 +3988,7 @@ mod tests {
         let dir = temp_dir("own-components");
         let jar = dir.join("own-components.jar");
         let model: &[u8] = br#"{"parent": "minecraft:item/generated"}"#;
-        let files: [(&str, &[u8], bool); 6] = [
+        let files: [(&str, &[u8], bool); 8] = [
             (
                 "data/example/recipe/filled.json",
                 br#"{"type": "minecraft:crafting_shapeless", "ingredients": ["minecraft:glass_bottle"], "result": {"id": "example:bottle", "components": {"example:contents": {"amount": 250}}}}"#,
@@ -3996,6 +4013,16 @@ mod tests {
                 "data/example/loot_table/blocks/filled.json",
                 br#"{"type": "minecraft:block", "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "example:bottle", "functions": [{"function": "minecraft:set_components", "components": {"example:contents": {"amount": 1}}}]}]}]}"#,
                 false,
+            ),
+            (
+                "data/example/recipe/tagged.json",
+                br#"{"type": "minecraft:crafting_shapeless", "ingredients": ["minecraft:glass_bottle"], "result": {"id": "example:bottle", "components": {"minecraft:custom_data": {"components": {"example:contents": 1}}}}}"#,
+                true,
+            ),
+            (
+                "data/example/loot_table/blocks/tagged.json",
+                br#"{"type": "minecraft:block", "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "example:bottle", "functions": [{"function": "minecraft:set_custom_data", "tag": {"components": {"example:contents": 1}}}]}]}]}"#,
+                true,
             ),
             (
                 "data/example/loot_table/blocks/plain.json",
@@ -4033,6 +4060,7 @@ mod tests {
             ("0.22.0A02-1.21.1", "0.22.0+0-22-0A02-1-21-1"),
             ("1.21.1-1.4.2", "1.21.1-1.4.2"),
             ("2.0", "2.0"),
+            ("99999999999999999999.0", "0.0.0+99999999999999999999-0"),
         ] {
             let info = crate::jar::JarInfo {
                 mod_id: "example".into(),

@@ -4,6 +4,7 @@
 //! definitions, and each blockstate gets a vanilla template guessed from its
 //! properties until the oracle's facts replace the guess.
 use crate::{jar::JarInfo, oracle::Facts};
+use horizon_mod_package::dependencies::parse_version;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -2019,7 +2020,7 @@ pub fn carry(
         "# Carried over from {jar} by horizon-port-pack, for local use only.\n# Licence: {license}\nid = {}\nname = {}\nversion = {}\napi = \"0.2\"\nside = \"both\"\ncapabilities = [\"registries\"]\n",
         q(&folder),
         q(name),
-        q(&info.version),
+        q(&manifest_version(&info.version)),
         // In a `#` comment: a line break from the jar would end it and write keys of its own.
         jar = jar
             .file_name()
@@ -2098,6 +2099,40 @@ fn recipe_results(recipe: &Value) -> Vec<&str> {
                 .or_else(|| v["item"].as_str())
         })
         .collect()
+}
+
+/// The jar's version as the game reads one ([`parse_version`]): kept when it parses; else its leading numbers
+/// (`0.0.0` when it has none, as for a NeoForge `${file.jarVersion}` with no `Implementation-Version`, which
+/// NeoForge itself shows as `0.0NONE`) with the jar's own text as build metadata. The game refuses a manifest
+/// whose version doesn't parse, so the whole mod would be left out.
+fn manifest_version(version: &str) -> String {
+    if parse_version(version).is_ok() {
+        return version.to_owned();
+    }
+    let numbers = version
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .map_or(version, |end| &version[..end]);
+    let mut core: Vec<&str> = numbers
+        .split('.')
+        .filter(|n| !n.is_empty())
+        .take(3)
+        .collect();
+    core.resize(3, "0");
+    let core = core
+        .iter()
+        .map(|n| n.trim_start_matches('0').to_owned())
+        .map(|n| if n.is_empty() { "0".to_owned() } else { n })
+        .collect::<Vec<_>>()
+        .join(".");
+    let build: String = version
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    if build.is_empty() {
+        core
+    } else {
+        format!("{core}+{build}")
+    }
 }
 
 /// The items a recipe takes, in any of vanilla's ingredient keys: a bare id, an object's `item`, or
@@ -3980,6 +4015,40 @@ mod tests {
             let moved = report.recipes_unregistered.contains(&rel)
                 || report.loot_tables_unregistered.contains(&rel);
             assert_eq!(moved, !kept, "{name}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A jar version the game can't read (none at all, as a NeoForge `${file.jarVersion}` with no
+    /// `Implementation-Version` gives, or one that isn't semver) is written so the game's manifest
+    /// reader takes the carried mod, keeping the jar's text; a readable one is kept as it is.
+    #[test]
+    fn a_jar_version_the_game_cant_read_is_made_readable() {
+        let dir = temp_dir("jar-version");
+        let jar = dir.join("version.jar");
+        let model: &[u8] = br#"{"parent": "minecraft:item/generated"}"#;
+        write_jar(&jar, &[("assets/example/models/item/dust.json", model)]);
+        for (version, written) in [
+            ("", "0.0.0"),
+            ("0.22.0A02-1.21.1", "0.22.0+0-22-0A02-1-21-1"),
+            ("1.21.1-1.4.2", "1.21.1-1.4.2"),
+            ("2.0", "2.0"),
+        ] {
+            let info = crate::jar::JarInfo {
+                mod_id: "example".into(),
+                version: version.into(),
+                ..Default::default()
+            };
+            let pack = Pack {
+                loaded: &|_| true,
+                mods: &|_| false,
+            };
+            let out = dir.join(format!("out-{written}"));
+            carry(&jar, &info, &out, None, &|_| true, &pack, &BTreeMap::new()).unwrap();
+            let text = fs::read_to_string(out.join("carry/horizon-mod.toml")).unwrap();
+            let manifest = horizon_mod_package::Manifest::parse(&text);
+            assert!(manifest.is_ok(), "{version:?}: {manifest:?}");
+            assert_eq!(manifest.unwrap().version, written, "{version:?}");
         }
         fs::remove_dir_all(&dir).unwrap();
     }

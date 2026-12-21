@@ -1363,18 +1363,10 @@ mod tests {
         let flat = json!([[0, 0, 0, 1, 0.125, 1]]);
         let s = |h| state(h, "metal", flat.clone());
         let base = "net.minecraft.world.level.block.BaseRailBlock";
-        let all = [
-            "north_south",
-            "east_west",
-            "ascending_east",
-            "ascending_west",
-            "ascending_north",
-            "ascending_south",
-            "south_east",
-            "south_west",
-            "north_west",
-            "north_east",
-        ];
+        let all: Vec<&str> = "north_south east_west ascending_east ascending_west ascending_north \
+            ascending_south south_east south_west north_west north_east"
+            .split_whitespace()
+            .collect();
         let states = |shapes: &[&str]| {
             let mut m = serde_json::Map::new();
             for shape in shapes {
@@ -1398,10 +1390,8 @@ mod tests {
         }))
         .unwrap();
         let any = |_: &str| true;
-        assert_eq!(
-            facts.template("m:track", &any).unwrap().template,
-            "minecraft:rail"
-        );
+        let track = facts.template("m:track", &any).map(|t| t.template);
+        assert_eq!(track.as_deref(), Some("minecraft:rail"));
         assert_eq!(facts.template("m:crossing", &any), None);
     }
 

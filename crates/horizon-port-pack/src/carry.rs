@@ -118,8 +118,8 @@ pub struct Report {
     #[serde(skip_serializing_if = "is_zero")]
     pub recipes_old_result: usize,
     /// Recipes whose result is one of the mod's own items that isn't declared (its block was
-    /// left out), moved to `outside/`: vanilla refuses a recipe for an unknown item, and the
-    /// game would craft air.
+    /// left out), or that name one of the mod's own data components, moved to `outside/`:
+    /// vanilla refuses a recipe for an unknown item or component, and the game would craft air.
     pub recipes_unregistered: Vec<String>,
     /// Loot tables naming one of the mod's own items that isn't declared, moved to `outside/`:
     /// vanilla refuses the registry for one unknown item, and no world opens.
@@ -2159,10 +2159,32 @@ fn loot_items<'a>(table: &'a Value, out: &mut Vec<&'a str>) {
     }
 }
 
-/// Moves the recipes making or taking an undeclared item of the mod's own namespaces, and the
-/// loot tables naming one, from `inside` to `outside` ([`Report::recipes_unregistered`],
-/// [`Report::loot_tables_unregistered`]). The declared items are the blocks with their item and
-/// the items under `data/<id>/horizon/`.
+/// Whether a recipe or loot table names a data component of the mod's own namespaces in any
+/// `components` patch (a result's, an ingredient's, `set_components`', a predicate's; `!` removals
+/// too). A content mod declares no component types, so the game finds the id unregistered and
+/// refuses the whole pack ("is not a persistent component").
+fn own_components(v: &Value, owned: &[&str]) -> bool {
+    match v {
+        Value::Array(list) => list.iter().any(|v| own_components(v, owned)),
+        Value::Object(map) => map.iter().any(|(key, v)| {
+            let own = key == "components"
+                && v.as_object().is_some_and(|patch| {
+                    patch.keys().any(|id| {
+                        id.trim_start_matches('!')
+                            .split_once(':')
+                            .is_some_and(|(ns, _)| owned.contains(&ns))
+                    })
+                });
+            own || own_components(v, owned)
+        }),
+        _ => false,
+    }
+}
+
+/// Moves the recipes making or taking an undeclared item of the mod's own namespaces, or naming
+/// one of its own data components ([`own_components`]), and the loot tables doing either, from
+/// `inside` to `outside` ([`Report::recipes_unregistered`], [`Report::loot_tables_unregistered`]).
+/// The declared items are the blocks with their item and the items under `data/<id>/horizon/`.
 fn unregistered_files(
     inside: &Path,
     outside: &Path,
@@ -2226,7 +2248,7 @@ fn unregistered_files(
                 let unknown = items.iter().any(|item| {
                     item.split_once(':')
                         .is_some_and(|(n, _)| owned.contains(&n) && !declared.contains(*item))
-                });
+                }) || own_components(&file, owned);
                 if !unknown {
                     continue;
                 }
@@ -3903,6 +3925,62 @@ mod tests {
             );
         }
         assert!(report.recipes_unregistered.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A recipe or loot table naming one of the mod's own data components (a content mod declares
+    /// none) is moved out like one naming an undeclared item: the game refuses the whole pack for
+    /// it. Vanilla components and another namespace's stay.
+    #[test]
+    fn own_data_components_move_out() {
+        let dir = temp_dir("own-components");
+        let jar = dir.join("own-components.jar");
+        let model: &[u8] = br#"{"parent": "minecraft:item/generated"}"#;
+        let files: [(&str, &[u8], bool); 6] = [
+            (
+                "data/example/recipe/filled.json",
+                br#"{"type": "minecraft:crafting_shapeless", "ingredients": ["minecraft:glass_bottle"], "result": {"id": "example:bottle", "components": {"example:contents": {"amount": 250}}}}"#,
+                false,
+            ),
+            (
+                "data/example/recipe/emptied.json",
+                br#"{"type": "minecraft:crafting_shapeless", "ingredients": [{"item": "example:bottle", "components": {"!example:contents": {}}}], "result": {"id": "minecraft:glass_bottle"}}"#,
+                false,
+            ),
+            (
+                "data/example/recipe/named.json",
+                br#"{"type": "minecraft:crafting_shapeless", "ingredients": ["minecraft:glass_bottle"], "result": {"id": "example:bottle", "components": {"minecraft:custom_name": "'Bottle'"}}}"#,
+                true,
+            ),
+            (
+                "data/example/recipe/plain.json",
+                br#"{"type": "minecraft:crafting_shapeless", "ingredients": ["minecraft:glass_bottle"], "result": {"id": "example:bottle"}}"#,
+                true,
+            ),
+            (
+                "data/example/loot_table/blocks/filled.json",
+                br#"{"type": "minecraft:block", "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "example:bottle", "functions": [{"function": "minecraft:set_components", "components": {"example:contents": {"amount": 1}}}]}]}]}"#,
+                false,
+            ),
+            (
+                "data/example/loot_table/blocks/plain.json",
+                br#"{"type": "minecraft:block", "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "example:bottle"}]}]}"#,
+                true,
+            ),
+        ];
+        let mut all = vec![("assets/example/models/item/bottle.json", model)];
+        all.extend(files.iter().map(|(name, bytes, _)| (*name, *bytes)));
+        write_jar(&jar, &all);
+        let out = dir.join("out");
+        let report = carry_alone(&jar, &out).unwrap();
+        for (name, _, kept) in &files {
+            assert_eq!(out.join("carry").join(name).exists(), *kept, "{name}");
+            assert_eq!(out.join("outside").join(name).exists(), !kept, "{name}");
+            let rel = name.to_string();
+            let moved = report.recipes_unregistered.contains(&rel)
+                || report.loot_tables_unregistered.contains(&rel);
+            assert_eq!(moved, !kept, "{name}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

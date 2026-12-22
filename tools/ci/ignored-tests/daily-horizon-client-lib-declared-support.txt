@@ -1,0 +1,2 @@
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities.
+horizon-client-lib mod_content::tests::shapes_tests::declared_shapes_decide_which_faces_are_sturdy lib daily resources

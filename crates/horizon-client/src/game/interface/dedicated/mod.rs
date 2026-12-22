@@ -3468,9 +3468,16 @@ impl Game<'_> {
     /// Load the spawn area and find the world spawn as single player does,
     /// without keeping a player there. A dedicated server only finds the world
     /// spawn (MinecraftServer.setInitialSpawn): a player's spawn is found as
-    /// one joins.
+    /// one joins. However long the terrain takes, as vanilla waits; in single player a stop
+    /// (the player quits, or a crash saves the world) ends the wait.
     pub(super) fn settle_spawn(&mut self) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(600);
+        let mut told = Instant::now();
+        let mut still_loading = || {
+            if told.elapsed() >= Duration::from_secs(60) {
+                told = Instant::now();
+                log::warn!("Horizon: the spawn area is still loading");
+            }
+        };
         if self.is_dedicated_server() {
             if self.level.spawn.is_none() {
                 // `setInitialSpawn`'s `PREPARE_GLOBAL_SPAWN` start, as
@@ -3486,9 +3493,7 @@ impl Game<'_> {
                         break pos;
                     }
                     self.update_world();
-                    if Instant::now() > deadline {
-                        return Err("the spawn area did not load".into());
-                    }
+                    still_loading();
                     std::thread::sleep(Duration::from_millis(2));
                 };
                 self.level.spawn = Some([f64::from(x), f64::from(y), f64::from(z)]);
@@ -3521,15 +3526,13 @@ impl Game<'_> {
                 .map(|s| horizon_core::geometry::Vec3::new(s[0] + 0.5, s[1], s[2] + 0.5));
             return Ok(());
         }
-        while self.player.is_none() {
+        while self.player.is_none() && !self.integrated_stop_requested() {
             self.spawn_player()?;
             if self.player.is_some() {
                 break;
             }
             self.update_world();
-            if Instant::now() > deadline {
-                return Err("the spawn area did not load".into());
-            }
+            still_loading();
             std::thread::sleep(Duration::from_millis(2));
         }
         self.player = None;

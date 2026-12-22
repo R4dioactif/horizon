@@ -28,6 +28,8 @@ use std::{
     sync::Arc,
 };
 
+mod face_cover;
+
 const W: usize = 48;
 /// Face ID 0: empty occlusion face; 1: the full square.
 const EMPTY: u16 = 0;
@@ -206,21 +208,8 @@ impl LightTables {
             cell.shaped = faces.iter().any(|f| *f != EMPTY);
         }
         let n = shapes.len();
-        let mut occludes = vec![false; n * n];
-        for a in 0..n {
-            for b in 0..n {
-                occludes[a * n + b] = if a == FULL as usize || b == FULL as usize {
-                    true
-                } else if a == EMPTY as usize && b == EMPTY as usize {
-                    false
-                } else {
-                    // Shapes.faceShapeOccludes: the union covers the whole face.
-                    let union = shapes[a].join_unoptimized(&shapes[b], ShapeOp::OR)?;
-                    !block.join_is_not_empty(&union, ShapeOp::ONLY_FIRST)?
-                };
-            }
-        }
-        tables.occludes = occludes;
+        // Shapes.faceShapeOccludes: the two faces' union covers the whole square.
+        tables.occludes = face_cover::table(&shapes, tables.cells.iter().map(|cell| cell.faces));
         tables.faces = n;
         tables.rebuild_cache();
         Ok(tables)

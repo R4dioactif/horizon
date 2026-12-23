@@ -1407,6 +1407,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     /// LevelChunk.setBlockState does. The actual state is supplied; an existing
     /// valid same-block instance must survive. Defaults to no additional factory.
     fn ensure_block_entity(&mut self, _pos: BlockPos, _state: BlockStateId) {}
+    /// The block entity of the second half `Block.setPlacedBy` puts beside a placed block (a door's
+    /// upper half), which `LevelChunk.setBlockState` makes as for any `EntityBlock`. The placed
+    /// position's own is made by the caller of the placement.
+    fn ensure_companion_block_entity(&mut self, _pos: BlockPos, _state: BlockStateId) {}
     /// EntityBlock class identity, independent of whether this particular
     /// state's factory creates an instance (e.g. an empty machine cage).
     fn has_native_block_entity(&self, _state: BlockStateId) -> bool {

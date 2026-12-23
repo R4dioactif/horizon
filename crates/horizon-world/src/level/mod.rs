@@ -883,6 +883,19 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn placement_source(&self, _context: &PlacementContext) -> Option<PlacementSource> {
         None
     }
+    /// `BlockState.canBeReplaced(BlockPlaceContext)` for `state`, which stands
+    /// at `pos`, before the block answers it: a native mod decides for its own
+    /// blocks whether what is being placed may take their position. An answer
+    /// put in `replaceable` stands. The default does nothing.
+    fn before_can_be_replaced(
+        &self,
+        _ticks: &Ticks,
+        _pos: BlockPos,
+        _state: BlockStateId,
+        _context: &PlacementContext,
+        _replaceable: &mut Option<bool>,
+    ) {
+    }
     /// `Block.getStateForPlacement(BlockPlaceContext)` for the block whose
     /// default state is `state`, before the block computes the state it is
     /// placed in: a native mod chooses it for its own blocks (a block that

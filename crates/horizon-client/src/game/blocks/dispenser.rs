@@ -2002,8 +2002,9 @@ impl Game<'_> {
             can_use_game_master_blocks: false,
         };
         if mod_api::__private::listened(mod_api::HookId::EntityPlace)
-            && let Some(preview) =
-                self.with_level(|b, level, ticks| b.placement_preview(level, ticks, &ctx))
+            && let Some(preview) = self.with_placed_stack(&stack, |b, level, ticks| {
+                b.placement_preview(level, ticks, &ctx)
+            })
         {
             let against = ctx.placed_against_pos(preview.pos);
             let against = self.world.block(against.x, against.y, against.z);
@@ -2020,7 +2021,8 @@ impl Game<'_> {
                 return Ok((Some(stack), FAIL));
             }
         }
-        let outcome = self.with_level(|b, level, ticks| b.place_block(level, ticks, &ctx));
+        let outcome =
+            self.with_placed_stack(&stack, |b, level, ticks| b.place_block(level, ticks, &ctx));
         let PlaceOutcome::Placed { pos: placed, state } = outcome else {
             self.process_level_events()?;
             return Ok((Some(stack), FAIL));

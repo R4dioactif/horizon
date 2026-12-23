@@ -680,11 +680,11 @@ impl Game<'_> {
             item: stack.item.to_string(),
             can_use_game_master_blocks: self.can_use_game_master_blocks(),
         };
-        let outcome = if self.player_placement_canceled(&ctx) {
+        let outcome = if self.player_placement_canceled(&ctx, &stack) {
             PlaceOutcome::Failed
         } else {
             self.sculk_prepare();
-            self.with_level(|b, level, ticks| b.place_block(level, ticks, &ctx))
+            self.with_placed_stack(&stack, |b, level, ticks| b.place_block(level, ticks, &ctx))
         };
         let too_high = match outcome {
             PlaceOutcome::FailedTooHigh { limit } => Some(limit),

@@ -3337,13 +3337,17 @@ impl Game<'_> {
     }
     /// Whether a mod canceled the block the player's `ctx` would place
     /// (`entity_place`): nothing is previewed unless a mod listens.
-    pub(super) fn player_placement_canceled(&mut self, ctx: &PlaceContext) -> bool {
+    pub(super) fn player_placement_canceled(
+        &mut self,
+        ctx: &PlaceContext,
+        stack: &ItemStack,
+    ) -> bool {
         if !mod_api::__private::listened(mod_api::HookId::EntityPlace) {
             return false;
         }
-        let Some(preview) =
-            self.with_level(|b, level, ticks| b.placement_preview(level, ticks, ctx))
-        else {
+        let Some(preview) = self.with_placed_stack(stack, |b, level, ticks| {
+            b.placement_preview(level, ticks, ctx)
+        }) else {
             return false;
         };
         let against_pos = ctx.placed_against_pos(preview.pos);

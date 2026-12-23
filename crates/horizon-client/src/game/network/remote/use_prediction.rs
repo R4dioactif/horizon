@@ -152,7 +152,7 @@ impl Game<'_> {
             item: stack.item.to_string(),
             can_use_game_master_blocks: self.can_use_game_master_blocks(),
         };
-        self.with_level(|b, level, _| {
+        self.with_placed_stack(stack, |b, level, _| {
             let mut level = DryLevel::new(level);
             b.block_place_can_place(
                 &mut level,
@@ -306,7 +306,7 @@ impl Game<'_> {
             can_use_game_master_blocks: self.can_use_game_master_blocks(),
         };
         let registry = self.pack.assets.registry;
-        self.with_level(|b, level, _| {
+        self.with_placed_stack(stack, |b, level, _| {
             let mut level = DryLevel::new(level);
             let mut ticks = horizon_world::level::Ticks::default();
             match b.place_block(&mut level, &mut ticks, &ctx) {

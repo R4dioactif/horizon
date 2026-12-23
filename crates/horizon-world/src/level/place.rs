@@ -326,8 +326,21 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     fn item_is(&self, ctx: &PlacementContext, block: BlockId) -> bool {
         !ctx.item.is_empty() && *self.b.block_data(block).item == *ctx.item
     }
-    /// `BlockState.canBeReplaced(BlockPlaceContext)`.
-    pub(crate) fn can_be_replaced(&self, state: BlockStateId, ctx: &PlacementContext) -> bool {
+    /// `BlockState.canBeReplaced(BlockPlaceContext)` for `state` at `pos`,
+    /// after the level's hook (`LevelAccess::before_can_be_replaced`), which a
+    /// mod block answers for itself.
+    pub(crate) fn can_be_replaced(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+        ctx: &PlacementContext,
+    ) -> bool {
+        let mut replaceable = None;
+        self.level
+            .before_can_be_replaced(self.ticks, pos, state, ctx, &mut replaceable);
+        if let Some(replaceable) = replaceable {
+            return replaceable;
+        }
         let b = self.b;
         let p = b.props;
         let block = b.block(state);
@@ -497,7 +510,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 // `AbstractBedBlock.getStateForPlacement`: the head half must be
                 // replaceable and inside the world border.
                 let relative = rel(pos, horizontal);
-                if self.can_be_replaced(self.state(relative), ctx)
+                if self.can_be_replaced(relative, self.state(relative), ctx)
                     && self.level.within_world_border(relative)
                 {
                     Some(table.set_dir(default, p.facing, horizontal))
@@ -542,7 +555,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 for direction in ctx.nearest_looking_directions() {
                     if is_horizontal(direction) {
                         state = table.set_dir(state, p.facing, direction.opposite());
-                        if !self.can_be_replaced(self.state(rel(pos, direction)), ctx) {
+                        let behind = rel(pos, direction);
+                        if !self.can_be_replaced(behind, self.state(behind), ctx) {
                             return Some(Some(state));
                         }
                     }
@@ -977,7 +991,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
             Class::Door => {
                 if pos.y < self.level.max_y() - 1
-                    && self.can_be_replaced(self.state(above(pos)), ctx)
+                    && self.can_be_replaced(above(pos), self.state(above(pos)), ctx)
                 {
                     let powered =
                         self.has_neighbor_signal(pos) || self.has_neighbor_signal(above(pos));
@@ -993,7 +1007,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
             Class::DoublePlant => {
                 if pos.y < self.level.max_y() - 1
-                    && self.can_be_replaced(self.state(above(pos)), ctx)
+                    && self.can_be_replaced(above(pos), self.state(above(pos)), ctx)
                 {
                     sup!()
                 } else {
@@ -1774,7 +1788,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         if let Some(source) = self.level.placement_source(&ctx) {
             ctx.source = source;
         }
-        ctx.replace_clicked = self.can_be_replaced(self.state(ctx.hit_pos), &ctx);
+        ctx.replace_clicked = self.can_be_replaced(ctx.hit_pos, self.state(ctx.hit_pos), &ctx);
         if !ctx.replace_clicked && !ctx.is_directional() {
             ctx.pos = rel(ctx.hit_pos, ctx.face);
         }
@@ -1785,7 +1799,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(super) fn replaceable_placement(&self, input: &PlaceContext) -> Option<PlacementContext> {
         let ctx = self.resolve_placement(input);
         (ctx.replace_clicked
-            || (!ctx.is_directional() && self.can_be_replaced(self.state(ctx.pos), &ctx)))
+            || (!ctx.is_directional() && self.can_be_replaced(ctx.pos, self.state(ctx.pos), &ctx)))
         .then_some(ctx)
     }
 
@@ -1936,7 +1950,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
             let replaced = self.state(placement);
             if !b.is_block(replaced, block) {
-                if self.can_be_replaced(replaced, ctx) {
+                if self.can_be_replaced(placement, replaced, ctx) {
                     let [dx, dy, dz] = direction.normal();
                     return Some(PlacementContext {
                         pos: placement,
@@ -2012,7 +2026,7 @@ impl Behaviours {
             item: ctx.item.clone(),
             replace_clicked: true,
         };
-        sim.can_be_replaced(sim.state(ctx.clicked_pos), &inner)
+        sim.can_be_replaced(ctx.clicked_pos, sim.state(ctx.clicked_pos), &inner)
     }
     /// What `BlockItem.place` would place for `ctx`, without writing anything
     /// (None when vanilla's placement fails).

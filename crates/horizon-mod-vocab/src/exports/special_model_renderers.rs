@@ -1,5 +1,6 @@
 pub use client::special_model_renderers::{
     ItemModelLayer, ItemModelTransform, MAX_NESTED_STACK_PARTS, MAX_SPECIAL_MODEL_PARTS,
-    ReplacedSpecialModelRenderer, SpecialModelContext, SpecialModelPart, SpecialModelRenderer,
-    SpecialModelRendererRegistry, SpecialModelRenderers, SpecialPartContent,
+    MAX_SPECIAL_MODEL_QUADS, ReplacedSpecialModelRenderer, SpecialModelContext, SpecialModelPart,
+    SpecialModelQuad, SpecialModelRenderer, SpecialModelRendererRegistry, SpecialModelRenderers,
+    SpecialPartContent,
 };

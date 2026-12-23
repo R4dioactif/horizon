@@ -1454,6 +1454,27 @@ impl ItemRenderer {
                     SpecialPartKind::Model(model) => {
                         model_part(model, p.tints.clone(), p.pose, p.item_transform.clone())
                     }
+                    SpecialPartKind::Quads(quads) => {
+                        // Only the geometry is drawn: the rest of the model is `base`'s.
+                        let geometry = BakedItemModel {
+                            quads: quads.clone(),
+                            uses_block_light: false,
+                            particle: horizon_assets::model::Material {
+                                sprite: horizon_assets::item_bake::MISSING_SPRITE.to_owned(),
+                                force_translucent: false,
+                            },
+                            transforms: Default::default(),
+                        };
+                        PreparedPart {
+                            content: PreparedPartContent::Model {
+                                extents: Arc::new(corners(&geometry)),
+                                geometry: Arc::new(geometry),
+                                tints: p.tints.clone(),
+                            },
+                            pose: p.pose,
+                            item_transform: p.item_transform.clone(),
+                        }
+                    }
                     SpecialPartKind::Stack { stack, display } => PreparedPart {
                         content: PreparedPartContent::Stack {
                             stack: stack.clone(),

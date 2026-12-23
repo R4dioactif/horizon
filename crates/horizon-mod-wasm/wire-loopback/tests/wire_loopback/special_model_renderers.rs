@@ -1,9 +1,19 @@
 use super::*;
 use mod_api::__private::game::RegistrationContextNew;
 use mod_api::{
-    ClientHost, ItemDisplayContext, ItemStack, SpecialModelPart, SpecialModelRenderer,
-    SpecialModelRendererRegistry, SpecialModelRenderers, Tag,
+    ClientHost, ItemDisplayContext, ItemStack, SpecialModelPart, SpecialModelQuad,
+    SpecialModelRenderer, SpecialModelRendererRegistry, SpecialModelRenderers, Tag,
 };
+
+/// A quad with a value of its own in every field.
+fn quad() -> SpecialModelQuad {
+    let mut quad = SpecialModelQuad::new([[0.5; 3]; 4], [[0.25; 2]; 4], "wire_test:block/a");
+    quad.tint_index = Some(1);
+    quad.light_emission = 7;
+    quad.force_translucent = true;
+    quad
+}
+
 /// Draws `model` once per item of the stack, a block apart, tinted by the config's `tint`;
 /// refuses a stack of more than 8.
 struct Row(&'static str);
@@ -27,6 +37,9 @@ impl SpecialModelRenderer for Row {
                     .with_tints(vec![*tint as u32])
             })
             .collect();
+        if stack.count() == 3 {
+            parts.push(SpecialModelPart::quads(vec![quad()]));
+        }
         if stack.count() == 2 {
             parts.push(
                 SpecialModelPart::stack(stack.clone(), ItemDisplayContext::Fixed)
@@ -114,6 +127,14 @@ fn wire_loopback_special_model_renderers_register_and_answer_alike_for_native_an
                         SpecialModelPart::stack(stack(2), ItemDisplayContext::Fixed)
                             .translated([0.5, 0.25, 0.5]),
                     ],
+                    "guest {guest}"
+                );
+                let parts = renderers["wire_test:pan"]
+                    .extract(&Client, &stack(3), &config)
+                    .unwrap();
+                assert_eq!(
+                    parts[3],
+                    SpecialModelPart::quads(vec![quad()]),
                     "guest {guest}"
                 );
                 let refused = renderers["minecraft:bell"].extract(&Client, &stack(9), &config);

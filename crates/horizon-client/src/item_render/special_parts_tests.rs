@@ -105,6 +105,11 @@ impl ItemEnv for Pan<'_> {
                 stack.clone(),
                 horizon_assets::math::Mat4::IDENTITY,
             )],
+            // A's own quads, handed over as the renderer's.
+            16 => vec![SpecialPart {
+                kind: SpecialPartKind::Quads(self.0.bake("spt:item/a").quads.clone()),
+                ..part("spt:item/a")
+            }],
             _ => vec![part("spt:item/b")],
         };
         Some(self.0.prepare_parts(base, &parts))
@@ -238,6 +243,34 @@ fn quads(renderer: &ItemRenderer, state: &ItemRenderState) -> Vec<ItemQuad> {
     let mut quads = Vec::new();
     state.submit(renderer, &sprites(), &NoHost, Mat4::IDENTITY, &mut quads);
     quads
+}
+
+/// Quads a renderer makes itself draw as the same quads of a model file do, in every way a layer
+/// can: posed, tinted and under the base's display transform.
+#[test]
+fn a_renderers_own_quads_draw_as_a_models_do() {
+    let root = std::env::temp_dir().join(format!("horizon-special-quads-{}", std::process::id()));
+    register_special_model_types(vec!["spt:pan".into()]);
+    let renderer = renderer(&root, 2);
+    for display in [DisplayContext::Gui, DisplayContext::FirstPersonRightHand] {
+        let drawn = |count| {
+            let state = renderer.resolve(
+                &stack("spt:pan", count),
+                display,
+                None,
+                None,
+                0,
+                &Pan(&renderer),
+            );
+            quads(&renderer, &state)
+                .iter()
+                .map(|q| format!("{q:?}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(1).len(), 6, "{display:?}");
+        assert_eq!(drawn(16), drawn(1), "{display:?}");
+    }
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

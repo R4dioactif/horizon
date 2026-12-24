@@ -1050,6 +1050,14 @@ fn declared_shapes_decide_which_faces_are_sturdy() {
             "data/shelf/horizon/block/plain.json",
             r#"{"template": "minecraft:iron_block"}"#,
         ),
+        // A full outline, and a collision shape that differs by state.
+        (
+            "data/shelf/horizon/block/lid.json",
+            r#"{"template": "minecraft:iron_block", "state_properties": {"low": {"type": "boolean"}},
+                "shapes": {"default": [[0, 0, 0, 1, 1, 1]]},
+                "collision_shapes": {"property": "low", "values":
+                    {"false": [[0, 0, 0, 1, 1, 1]], "true": [[0, 0, 0, 1, 0.25, 1]]}}}"#,
+        ),
     ] {
         let path = dir.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1105,6 +1113,21 @@ fn declared_shapes_decide_which_faces_are_sturdy() {
         assert_eq!(
             support.is_face_sturdy(tray, direction, full).unwrap(),
             Some(sturdy)
+        );
+    }
+    for (low, sturdy) in [("false", true), ("true", false)] {
+        let mut lid = registry
+            .state(registry.default_state("shelf:lid").unwrap())
+            .unwrap()
+            .clone();
+        lid.properties.insert("low".into(), low.into());
+        let lid = registry.id(&lid).unwrap();
+        assert_eq!(b.is_face_sturdy(lid, Up), sturdy, "low={low}");
+        let full = horizon_world::block_support::SupportType::Full;
+        assert_eq!(
+            support.is_face_sturdy(lid, Up, full).unwrap(),
+            Some(sturdy),
+            "low={low}"
         );
     }
     fs::remove_dir_all(scratch).unwrap();

@@ -262,6 +262,11 @@ pub(super) fn patch_behaviours_states(blocks: &[NewBlock<'_>], doc: &mut J) -> R
 }
 
 pub(super) fn patch_behaviours_block(b: &NewBlock<'_>, v: &mut J) {
+    // A declared shape doesn't change as the template's may (a shulker box, scaffolding), so the
+    // cached faces answer for it.
+    if b.collision_shapes.is_some() || b.shapes.is_some() {
+        v.set("dynamic_shape", J::Bool(false));
+    }
     if !b.declared_waterlogged {
         return;
     }

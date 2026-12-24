@@ -1143,6 +1143,7 @@ pub(super) mod tests {
     pub(in crate::game) use super::super::native_entity_refs::tests::with_game as with_base_game;
     use super::super::native_item_places::tests::{guest, open_to_lan};
     use super::*;
+    use horizon_client::containers::ModMenuType;
     use horizon_client::items::ItemStack;
     use horizon_client::lan::menu::Slots;
     use mod_api::{MenuReplace, MenuSlotBacking};
@@ -1338,6 +1339,35 @@ pub(super) mod tests {
         let guests = &mut game.lan.as_mut().unwrap().hub.guests;
         let index = guests.connection_index(1).unwrap();
         guests.update(index, edit);
+    }
+
+    /// The slots after a mod menu's own are the player's, whatever number it declares.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_menu_of_one_slot_ends_with_the_last_hotbar_slot() {
+        with_game(|game| {
+            let window = backpack_menu(game);
+            let kind: &'static ModMenuType = Box::leak(Box::new(ModMenuType {
+                id: "test:one",
+                slots: 1,
+                data_slots: 0,
+                results: vec![],
+                inputs: vec![],
+                crafting: None,
+                links: None,
+                player_equipment: false,
+            }));
+            edit_guest(game, |guest| {
+                guest.native_menu = vec![None];
+                let open = guest.menu.as_mut().unwrap();
+                (open.size, open.mod_type) = (1, Some(kind));
+            });
+            let menu = game.menu(123, window).unwrap();
+            let stone = ItemStack::new("minecraft:stone", 1);
+            assert_eq!(game.menu_slot_holds(menu, 0, &stone), Some(64));
+            assert_eq!(game.menu_slot_holds(menu, 36, &stone), Some(64));
+            assert_eq!(game.menu_slot_holds(menu, 37, &stone), None);
+        });
     }
 
     fn held_places(hand: Hand, slots: std::ops::Range<usize>) -> Vec<MenuSlotPlace> {

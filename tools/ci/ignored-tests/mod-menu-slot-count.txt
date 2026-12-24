@@ -1,0 +1,1 @@
+horizon-client game::native_menu_places::tests::a_mod_menu_of_one_slot_ends_with_the_last_hotbar_slot lib daily resources

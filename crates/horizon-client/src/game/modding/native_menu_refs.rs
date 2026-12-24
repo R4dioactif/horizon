@@ -670,6 +670,10 @@ impl Game<'_> {
                 let kind = match entity.and_then(|e| machine_menu(e, open.mod_type)) {
                     Some((kind, _)) => kind,
                     None if name == Some("minecraft:shulker_box") => Kind::Shulker,
+                    // A mod's menu type has the slots it declares, not rows of nine.
+                    None if open.mod_type.is_some_and(|t| t.slots == open.size) => {
+                        Kind::Mod(open.mod_type?)
+                    }
                     None if open.size == 5 => Kind::Hopper,
                     None if open.size == 9 => Kind::Dispenser,
                     None => Kind::Chest(open.size / 9),

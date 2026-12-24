@@ -150,7 +150,13 @@ impl Game<'_> {
         // provider, which asks both halves) refuses a locked container with
         // `sendChestLockedNotifications`: the action bar names it and everyone
         // near hears the locked chest; no menu opens.
-        let hand = guest.inventory.get(guest.selected).cloned().flatten();
+        // In the guest's own turn (a mod opening the menu from their click) what they hold is
+        // in the game's fields, not in their record.
+        let hand = if self.lan_acting == Some(conn) {
+            self.stack_in(self.selected).cloned()
+        } else {
+            guest.inventory.get(guest.selected).cloned().flatten()
+        };
         let (uuid, name) = (guest.uuid, guest.name.clone());
         let halves = match &slots {
             Slots::Double(first, second) => [Some(*first), Some(*second)],

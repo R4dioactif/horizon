@@ -5,6 +5,12 @@ const NAME: &str =
     "game::datapack_failure_tests::a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers";
 const AT: [i32; 3] = [2, 100, 2];
 
+struct NoLoop;
+impl super::EventLoopCtl for NoLoop {
+    fn exit(&self) {}
+    fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
+}
+
 /// Runs `read` on the server thread.
 fn on_server<T: Send + 'static>(
     game: &super::Game<'_>,
@@ -79,8 +85,18 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
         if case == "locked" {
             // An enabled pack alone must not turn a lock refusal into a pack failure.
             let _other = horizon_client::save::SessionLock::acquire(world).unwrap();
-            let error = game.open_existing_world("broken").unwrap_err();
-            assert!(error.to_string().contains("already open"), "{error}");
+            game.open_existing_world("broken").unwrap();
+            assert!(game.integrated.is_none());
+            let title = game.title.as_mut().unwrap();
+            let horizon_client::title::Mode::Error { message, .. } = &title.mode else {
+                panic!("the title does not show the refusal");
+            };
+            assert!(message.contains("already open"), "{message}");
+            // A control client hears the refusal instead of `ok`.
+            let (reply, _) = channel();
+            let heard = game.control_command("open broken", &reply, &NoLoop);
+            assert!(heard.unwrap_err().to_string().contains("already open"));
+            game.title.as_mut().unwrap().mode = horizon_client::title::Mode::Main;
         }
         game.open_existing_world("broken").unwrap();
         assert!(game.integrated.is_none());

@@ -1841,11 +1841,24 @@ impl Game<'_> {
                 let seed = words.get(2).map(|s| s.parse::<i64>()).transpose()?;
                 let creative = words.get(3) == Some(&"creative");
                 let refusal = self.title.as_ref().and_then(|t| t.open_refusal(folder));
+                // An error the title still shows is not this world's.
+                if let Some(title) = self.title.as_mut()
+                    && matches!(title.mode, horizon_client::title::Mode::Error { .. })
+                {
+                    title.mode = horizon_client::title::Mode::Main;
+                }
                 // The title shows the refusal too; the client hears it instead of `ok`.
                 self.open_world(folder, Some(folder), seed, creative, None)?;
-                match refusal {
-                    Some(why) => Err(why.into()),
-                    None => ok(),
+                if let Some(why) = refusal {
+                    return Err(why.into());
+                }
+                match self.title.as_ref().map(|title| &title.mode) {
+                    Some(horizon_client::title::Mode::Error { message, .. })
+                        if self.integrated.is_none() =>
+                    {
+                        Err(message.clone().into())
+                    }
+                    _ => ok(),
                 }
             }
             "connect" => {

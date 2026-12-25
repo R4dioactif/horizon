@@ -328,16 +328,18 @@ impl Game<'_> {
             }
             _ => None,
         };
+        let stale = self.world.block_entities.generation(&pos) != generation;
+        let opened = !stale
+            && self
+                .open_with_own_items(conn, |host| {
+                    host.hub
+                        .open_container(conn, menu, mod_type, title, pos, slots, items, extra)
+                })
+                .is_some();
         let Some(host) = self.lan.as_mut() else {
             return MenuOpen::Refused;
         };
-        let stale = self.world.block_entities.generation(&pos) != generation;
-        if stale
-            || host
-                .hub
-                .open_container(conn, menu, mod_type, title, pos, slots, items, extra)
-                .is_none()
-        {
+        if !opened {
             if let Some(container) = previous_window
                 && super::super::native_menus::open_menu_of(host, conn).is_none()
             {

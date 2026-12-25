@@ -463,10 +463,11 @@ impl Game<'_> {
     ///
     /// A mob's and a stand's live map (`living_attributes`, which the mod
     /// API's reads and the save use) takes the same write and keeps it
-    /// through a rebuild. A lower max health cuts a mob's health and a
-    /// lowered max absorption clamps its absorption amount at its next
-    /// tick (`LivingEntity.onAttributeUpdated` via
-    /// `refreshDirtyAttributes`).
+    /// through a rebuild. A lower max health cuts a mob's or a player's
+    /// health and a lowered max absorption clamps the absorption amount at
+    /// the entity's next tick (`LivingEntity.onAttributeUpdated` via
+    /// `refreshDirtyAttributes`), so a maximum lowered and raised again
+    /// within a tick costs nothing.
     ///
     /// None when the entity has no such attribute or takes no attribute writes
     /// (the dragon, as `/attribute` refuses it); `Some(false)` when an add
@@ -484,18 +485,6 @@ impl Game<'_> {
             && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id && !m.removed)
         {
             finalize::mark_max_absorption_dirty(m);
-        }
-        // A player's health and absorption are cut at once, whoever wrote: a
-        // command or a mod, a new base or a modifier that came or went.
-        if done
-            && matches!(name, "minecraft:max_health" | "minecraft:max_absorption")
-            && matches!(t, Target::Player | Target::Guest(_))
-        {
-            self.for_player(t, |g| {
-                if let Some(player) = g.player.as_mut() {
-                    let _ = player.clamp_health_to_max();
-                }
-            });
         }
         // A finalize write drops the mob's live map (its seed changed), which
         // takes the equipment's modifiers with it: collect them again at

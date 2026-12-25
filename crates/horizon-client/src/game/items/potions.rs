@@ -5107,6 +5107,10 @@ mod mob_absorption_max_tests {
     fn a_players_absorption_stays_within_its_maximum_without_the_effect() {
         with_game(|game| {
             let hearts = |game: &Game<'_>| game.player.as_ref().unwrap().health.absorption();
+            // The end of the player's tick (`LivingEntity.refreshDirtyAttributes`).
+            let tick = |game: &mut Game<'_>| {
+                game.player.as_mut().unwrap().refresh_attributes().unwrap();
+            };
             let effect_ends = |game: &mut Game<'_>| {
                 game.potions.effects.clear();
                 for _ in 0..3 {
@@ -5127,8 +5131,11 @@ mod mob_absorption_max_tests {
             assert_eq!(hearts(game), 8.0, "no effect, but room for them");
 
             assert!(game.run_command("attribute @s minecraft:max_absorption base set 6"));
+            assert_eq!(hearts(game), 8.0, "not before the tick ends");
+            tick(game);
             assert_eq!(hearts(game), 6.0, "cut to the new maximum");
             assert!(game.run_command("attribute @s minecraft:max_absorption base reset"));
+            tick(game);
             assert_eq!(hearts(game), 0.0);
 
             let modifier = "attribute @s minecraft:max_absorption modifier";
@@ -5137,7 +5144,81 @@ mod mob_absorption_max_tests {
             effect_ends(game);
             assert_eq!(hearts(game), 6.0, "room for six of the eight");
             assert!(game.run_command(&format!("{modifier} remove test:room")));
+            tick(game);
             assert_eq!(hearts(game), 0.0, "gone with the modifier");
+        });
+    }
+
+    /// `LivingEntity.refreshDirtyAttributes` runs once, late in the tick: a maximum that a
+    /// command lowers and another raises again within the tick costs no hearts, one that
+    /// stays lower does. A rider's tick (`Entity.rideTick`) and a spectator's run it too.
+    #[test]
+    #[ignore = "daily"]
+    fn a_guests_hearts_are_cut_at_the_end_of_the_tick() {
+        use crate::game::{commands::Target, living_attributes::AttributeWrite};
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            crate::game::native_player_death::tests::add_guest(game);
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let at = Vec3::new(2.5, 200.0, 2.5);
+            game.boats
+                .push(crate::game::boats::Boat::new(71, "oak".into(), at, 0.0));
+            game.next_entity = game.next_entity.max(72);
+            for (name, attribute, absorption) in [
+                ("golden hearts", "minecraft:max_absorption", true),
+                ("health", "minecraft:max_health", false),
+            ] {
+                let base = |game: &mut Game<'_>, value| {
+                    let done = game.write_attribute(
+                        Target::Guest(1),
+                        attribute,
+                        AttributeWrite::Base(value),
+                    );
+                    assert_eq!(done, Some(true));
+                };
+                let hearts = |game: &mut Game<'_>| {
+                    game.as_guest(1, |game| {
+                        let health = &game.player.as_ref().unwrap().health;
+                        if absorption {
+                            health.absorption()
+                        } else {
+                            health.health()
+                        }
+                    })
+                };
+                for (mode, vehicle, spectator) in [
+                    ("on foot", None, false),
+                    ("riding", Some(71), false),
+                    ("spectating", None, true),
+                ] {
+                    let what = format!("{name}, {mode}");
+                    game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+                        guest.position = [at.x, at.y, at.z];
+                        guest.vehicle = vehicle;
+                        guest.game_mode = if spectator { 3 } else { 0 };
+                    });
+                    base(game, 20.0);
+                    game.guest_server_tick(1);
+                    game.as_guest(1, |game| {
+                        let player = game.player.as_mut().unwrap();
+                        player.set_health(8.0, absorption).unwrap();
+                    });
+                    base(game, 4.0);
+                    base(game, 20.0);
+                    game.guest_server_tick(1);
+                    assert_eq!(
+                        hearts(game),
+                        Some(8.0),
+                        "{what}: lowered and raised in one tick"
+                    );
+                    base(game, 4.0);
+                    assert_eq!(hearts(game), Some(8.0), "{what}: before the tick ends");
+                    game.guest_server_tick(1);
+                    assert_eq!(hearts(game), Some(4.0), "{what}: after it");
+                    assert_eq!(game.lan.as_ref().unwrap().hub.guests[0].vehicle, vehicle);
+                }
+            }
         });
     }
 

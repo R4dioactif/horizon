@@ -624,6 +624,7 @@ impl Game<'_> {
                     .all(|(a, b)| same(a.as_ref(), b.as_ref()))
                 && same(eq[self.armor.len()].as_ref(), selected_item)
         });
+        let absorption = self.new_body_absorption();
         if !unchanged && (play.equipped.is_none() || self.held_item_ticked()) {
             let mut equipped: Vec<Option<ItemStack>> = self.armor.to_vec();
             equipped.push(selected_item.cloned());
@@ -635,6 +636,7 @@ impl Game<'_> {
         // entity through a level change, with its attributes and effects.
         if fresh {
             self.apply_effect_status();
+            self.settle_new_body_absorption(absorption);
         }
         self.update_totem_ready();
         let building_boxes = std::mem::replace(&mut self.lan_building_boxes, other_boxes);

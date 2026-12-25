@@ -485,6 +485,18 @@ impl Game<'_> {
         {
             finalize::mark_max_absorption_dirty(m);
         }
+        // A player's health and absorption are cut at once, whoever wrote: a
+        // command or a mod, a new base or a modifier that came or went.
+        if done
+            && matches!(name, "minecraft:max_health" | "minecraft:max_absorption")
+            && matches!(t, Target::Player | Target::Guest(_))
+        {
+            self.for_player(t, |g| {
+                if let Some(player) = g.player.as_mut() {
+                    let _ = player.clamp_to_maximums();
+                }
+            });
+        }
         // A finalize write drops the mob's live map (its seed changed), which
         // takes the equipment's modifiers with it: collect them again at
         // once, so the next read — a hit's armor, the attribute sync — sees

@@ -5131,19 +5131,44 @@ mod mob_absorption_max_tests {
             assert!(game.run_command("attribute @s minecraft:max_absorption base reset"));
             assert_eq!(hearts(game), 0.0);
 
-            let room = |game: &mut Game<'_>, present| {
-                let player = game.player.as_mut().unwrap();
-                let (attribute, id) = ("minecraft:max_absorption", "test:room");
-                player
-                    .set_modifier(attribute, id, 6.0, "add_value", present)
-                    .unwrap();
-            };
-            room(game, true);
-            game.player.as_mut().unwrap().set_health(6.0, true).unwrap();
-            game.apply_effect_status();
-            assert_eq!(hearts(game), 6.0);
-            room(game, false);
+            let modifier = "attribute @s minecraft:max_absorption modifier";
+            assert!(game.run_command(&format!("{modifier} add test:room 6 add_value")));
+            game.add_player_effect(EffectInstance::new("absorption", 600, 1));
+            effect_ends(game);
+            assert_eq!(hearts(game), 6.0, "room for six of the eight");
+            assert!(game.run_command(&format!("{modifier} remove test:room")));
             assert_eq!(hearts(game), 0.0, "gone with the modifier");
+        });
+    }
+
+    /// Golden hearts saved under a running Absorption effect are still there
+    /// when the world opens again: the body's equipment goes on before the
+    /// effect's modifier does, and must not cut them.
+    #[test]
+    #[ignore = "daily"]
+    fn saved_absorption_survives_a_new_body_while_its_effect_lasts() {
+        use horizon_client::motion::PlayerMotion;
+        with_game(|game| {
+            game.reset_entity_residency();
+            crate::game::native_entity_refs::tests::bind_local_player(game, 1, 1);
+            game.add_player_effect(EffectInstance::new("absorption", 600, 1));
+            game.player.as_mut().unwrap().set_health(5.0, true).unwrap();
+            game.sync_level();
+            for (effect, hearts) in [(true, 5.0), (false, 0.0)] {
+                game.restore_effects();
+                if !effect {
+                    game.potions.effects.clear();
+                }
+                let mut body = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+                let mut pending = true;
+                body.load_saved_state_once(&mut pending, &game.level)
+                    .unwrap();
+                assert_eq!(body.health.absorption(), 5.0, "as saved");
+                game.player = Some(body);
+                game.equip_new_body();
+                let left = game.player.as_ref().unwrap().health.absorption();
+                assert_eq!(left, hearts, "effect: {effect}");
+            }
         });
     }
 

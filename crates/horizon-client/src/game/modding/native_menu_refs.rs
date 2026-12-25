@@ -644,6 +644,17 @@ impl Game<'_> {
             return self.inventory_menu_slot_gives(name, slot);
         }
         let rules = self.native_menu_rules(menu, slot)?;
+        // The result slot of a crafting menu without a block is the mod's to fill, and a click on
+        // it the mod's to answer: the game has made no craft there to compare it with.
+        if self
+            .native_menu_guest(menu)
+            .and_then(|guest| guest.menu.as_ref())
+            .filter(|open| open.slots == Slots::Native)
+            .and_then(|open| open.mod_type?.crafting)
+            .is_some_and(|crafting| crafting.result == slot)
+        {
+            return Some(true);
+        }
         Some(rules.slot_gives(&self.menu_env(), slot))
     }
 

@@ -750,6 +750,8 @@ impl GameLevel<'_> {
     /// Where the block `state` at `pos` rolls its loot (`LootParams.Builder` in
     /// `Block.getDrops`): the block's centre, with the block entity its table may
     /// copy from, as `Game::block_loot_at` gives a player's break.
+    /// Unlike there, `structures` and `smokey` stay unset, as the level has
+    /// neither to hand: a `location_check` that asks for one is false here.
     fn block_loot_place(
         &self,
         pos: BlockPos,

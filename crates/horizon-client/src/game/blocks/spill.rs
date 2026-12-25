@@ -775,8 +775,18 @@ impl GameLevel<'_> {
                 let biome = chunk.biome(pos.x & 15, pos.y, pos.z & 15);
                 self.biomes.get(biome).name.clone()
             });
-        let centre = [pos.x, pos.y, pos.z].map(|v| f64::from(v) + 0.5);
-        self.unpack_place(centre, key, Some(state), biome, block_entity)
+        let at = [pos.x, pos.y, pos.z];
+        let centre = at.map(|v| f64::from(v) + 0.5);
+        // What a mod's block entity adds to the components it collects.
+        let implicit = block_entity
+            .as_ref()
+            .and_then(|_| Game::mod_entity_components_in(self.world, at, || self.api_level));
+        let mut place = self.unpack_place(centre, key, Some(state), biome, block_entity);
+        crate::game::api_values::add_implicit_components(
+            &mut place.block_entity_components,
+            implicit,
+        );
+        place
     }
     /// `Block.dropResources(state, level, pos, blockEntity)`: the block's loot
     /// (from its random sequence, else the level random), with what its block

@@ -2996,8 +2996,10 @@ impl Game<'_> {
                 super::block_change_cause::stash_cleared(key, data);
             }
             // The level's own removal finds no mod block entity after this, so what is kept
-            // beside it (its name, lock, components and pending loot) has to go here too.
-            if self.world.block_entities.remove(&key).is_some() {
+            // beside it (its name, lock, components and pending loot) has to go here too. For
+            // the game's own the level decides: copper chests keep it as they age.
+            let removed = self.world.block_entities.remove(&key);
+            if let Some(horizon_client::containers::BlockEntity::Mod(_)) = removed {
                 self.world.set_block_name(key, None);
                 self.world.forget_block_entity_source(key);
             }

@@ -1914,7 +1914,7 @@ impl Game<'_> {
             }
             // onAttributeUpdated, once the batch settled: a lost health_boost
             // or absorption.
-            let _ = p.clamp_to_maximums();
+            let _ = p.clamp_health_to_max();
             self.potions.applied = modifiers;
         }
         self.refresh_armor_protection();

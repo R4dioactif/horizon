@@ -493,7 +493,7 @@ impl Game<'_> {
         {
             self.for_player(t, |g| {
                 if let Some(player) = g.player.as_mut() {
-                    let _ = player.clamp_to_maximums();
+                    let _ = player.clamp_health_to_max();
                 }
             });
         }

@@ -177,7 +177,7 @@ impl Game<'_> {
                 }
             }
         }
-        let _ = player.clamp_to_maximums();
+        let _ = player.clamp_health_to_max();
         self.apply_enchantment_attributes();
     }
     /// The equipment's, enchantments' and effects' modifiers on a body that
@@ -198,7 +198,7 @@ impl Game<'_> {
     pub(in crate::game) fn settle_new_body_absorption(&mut self, absorption: f32) {
         if let Some(player) = self.player.as_mut() {
             let _ = player.internal_set_absorption(absorption);
-            let _ = player.clamp_to_maximums();
+            let _ = player.clamp_health_to_max();
         }
     }
 }

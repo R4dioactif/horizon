@@ -1542,11 +1542,9 @@ impl Game<'_> {
                     "attribute.base.set" => {
                         self.write_attribute(target, attribute, AttributeWrite::Base(value_arg))
                             .ok_or_else(|| no_attribute(&name, &description))?;
-                        // onAttributeUpdated: a lowered max_health clamps health.
-                        if attribute == "minecraft:max_health"
-                            && let Some(player) = self.player.as_mut()
-                        {
-                            let _ = player.clamp_health_to_max();
+                        // onAttributeUpdated: a lowered maximum clamps what it is of.
+                        if let Some(player) = self.player.as_mut() {
+                            let _ = player.clamp_to_maximums();
                         }
                         Ok(Some((
                             1,
@@ -1564,9 +1562,7 @@ impl Game<'_> {
                             .as_mut()
                             .and_then(|p| {
                                 let v = p.attributes.value(Some(key), ValueKind::Base).ok();
-                                if attribute == "minecraft:max_health" {
-                                    let _ = p.clamp_health_to_max();
-                                }
+                                let _ = p.clamp_to_maximums();
                                 v
                             })
                             .unwrap_or(0.0);
@@ -1598,11 +1594,9 @@ impl Game<'_> {
                                 ],
                             ));
                         }
-                        // onAttributeUpdated: a lowered max_health clamps health.
-                        if attribute == "minecraft:max_health"
-                            && let Some(player) = self.player.as_mut()
-                        {
-                            let _ = player.clamp_health_to_max();
+                        // onAttributeUpdated: a lowered maximum clamps what it is of.
+                        if let Some(player) = self.player.as_mut() {
+                            let _ = player.clamp_to_maximums();
                         }
                         Ok(Some((
                             1,

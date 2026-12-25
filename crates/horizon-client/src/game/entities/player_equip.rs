@@ -177,7 +177,7 @@ impl Game<'_> {
                 }
             }
         }
-        let _ = player.clamp_health_to_max();
+        let _ = player.clamp_to_maximums();
         self.apply_enchantment_attributes();
     }
 }

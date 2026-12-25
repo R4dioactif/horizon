@@ -2610,7 +2610,7 @@ impl Game<'_> {
         for (attr, id, amount, op) in &wanted {
             let _ = p.set_modifier_unclamped(attr, id, *amount, op, true);
         }
-        let _ = p.clamp_health_to_max();
+        let _ = p.clamp_to_maximums();
         self.potions.enchant_modifiers = wanted;
     }
 }

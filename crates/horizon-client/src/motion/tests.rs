@@ -279,7 +279,7 @@ fn max_health_modifier_changes_clamp_health() {
         .unwrap();
     p.set_modifier_unclamped("minecraft:max_health", boost, 4.0, "add_value", true)
         .unwrap();
-    p.clamp_health_to_max().unwrap();
+    p.clamp_to_maximums().unwrap();
     assert_eq!(p.health.health(), 24.0);
 }
 

@@ -1912,15 +1912,10 @@ impl Game<'_> {
             for (attr, id, amount, op) in &modifiers {
                 let _ = p.set_modifier_unclamped(attr, id, *amount, op, true);
             }
-            // onAttributeUpdated, once the batch settled: a lost health_boost.
-            let _ = p.clamp_health_to_max();
+            // onAttributeUpdated, once the batch settled: a lost health_boost
+            // or absorption.
+            let _ = p.clamp_to_maximums();
             self.potions.applied = modifiers;
-        }
-        if let Some(p) = self.player.as_mut()
-            && self.potions.effects.amplifier("absorption").is_none()
-            && p.health.absorption() > 0.0
-        {
-            let _ = p.set_health(0.0, true);
         }
         self.refresh_armor_protection();
         let mut status = self.potions.effects.status();
@@ -5032,6 +5027,7 @@ mod cloud_dose_order_tests;
 #[cfg(test)]
 mod mob_absorption_max_tests {
     use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
+    use horizon_client::effects::EffectInstance;
     use horizon_client::{chunk::Chunk, motion::PlayerMotion};
     use horizon_core::{geometry::Vec3, position::ChunkPos};
     use std::sync::Arc;
@@ -5101,6 +5097,54 @@ mod mob_absorption_max_tests {
         (0..=64)
             .find(|v| game.run_command_quietly(&format!("execute if score #max h203 matches {v}")))
             .unwrap_or(-1)
+    }
+
+    /// The player's golden hearts go with what raised `max_absorption`, not
+    /// with the Absorption effect: with a base of 20 they outlive the effect,
+    /// and a lower maximum cuts them (`LivingEntity.onAttributeUpdated`).
+    #[test]
+    #[ignore = "daily"]
+    fn a_players_absorption_stays_within_its_maximum_without_the_effect() {
+        with_game(|game| {
+            let hearts = |game: &Game<'_>| game.player.as_ref().unwrap().health.absorption();
+            let effect_ends = |game: &mut Game<'_>| {
+                game.potions.effects.clear();
+                for _ in 0..3 {
+                    game.apply_effect_status();
+                }
+            };
+            game.reset_entity_residency();
+            crate::game::native_entity_refs::tests::bind_local_player(game, 1, 1);
+            game.apply_effect_status();
+            game.add_player_effect(EffectInstance::new("absorption", 600, 1));
+            assert_eq!(hearts(game), 8.0);
+            effect_ends(game);
+            assert_eq!(hearts(game), 0.0, "the effect's own hearts go with it");
+
+            assert!(game.run_command("attribute @s minecraft:max_absorption base set 20"));
+            game.add_player_effect(EffectInstance::new("absorption", 600, 1));
+            effect_ends(game);
+            assert_eq!(hearts(game), 8.0, "no effect, but room for them");
+
+            assert!(game.run_command("attribute @s minecraft:max_absorption base set 6"));
+            assert_eq!(hearts(game), 6.0, "cut to the new maximum");
+            assert!(game.run_command("attribute @s minecraft:max_absorption base reset"));
+            assert_eq!(hearts(game), 0.0);
+
+            let room = |game: &mut Game<'_>, present| {
+                let player = game.player.as_mut().unwrap();
+                let (attribute, id) = ("minecraft:max_absorption", "test:room");
+                player
+                    .set_modifier(attribute, id, 6.0, "add_value", present)
+                    .unwrap();
+            };
+            room(game, true);
+            game.player.as_mut().unwrap().set_health(6.0, true).unwrap();
+            game.apply_effect_status();
+            assert_eq!(hearts(game), 6.0);
+            room(game, false);
+            assert_eq!(hearts(game), 0.0, "gone with the modifier");
+        });
     }
 
     /// Expected values from the official 26.3 server: Absorption adds

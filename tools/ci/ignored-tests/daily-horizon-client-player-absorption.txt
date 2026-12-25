@@ -1,0 +1,1 @@
+horizon-client game::potions::mob_absorption_max_tests::a_players_absorption_stays_within_its_maximum_without_the_effect lib daily resources

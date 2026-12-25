@@ -209,7 +209,7 @@ impl LightTables {
         }
         let n = shapes.len();
         // Shapes.faceShapeOccludes: the two faces' union covers the whole square.
-        tables.occludes = face_cover::table(&shapes, tables.cells.iter().map(|cell| cell.faces));
+        tables.occludes = face_cover::table(&shapes, tables.cells.iter().map(|cell| cell.faces))?;
         tables.faces = n;
         tables.rebuild_cache();
         Ok(tables)

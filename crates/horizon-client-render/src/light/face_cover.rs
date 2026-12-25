@@ -1,30 +1,19 @@
 //! `Shapes.faceShapeOccludes` for every pair of face shapes that can meet, on bits: joining the shapes pair by
 //! pair takes hours once a mod brings thousands of them.
 use super::{EMPTY, FULL};
-use horizon_core::geometry::{Aabb, VoxelShape};
+use horizon_core::geometry::{Axis, ShapeError, ShapeOp, VoxelShape};
 
-/// The least difference between two coordinates of a joined shape (`Shapes.EPSILON`).
-const EPSILON: f64 = 1.0e-7;
-
-/// Coordinates of every edge of `faces` across the square, ascending, without near duplicates.
-fn edges<'a>(boxes: impl Iterator<Item = &'a Aabb>, axis: usize) -> Vec<f64> {
-    let mut edges = vec![0.0, 1.0];
-    for b in boxes {
-        for p in [b.min_position(), b.max_position()] {
-            edges.push(p.components()[axis].clamp(0.0, 1.0));
-        }
-    }
-    edges.sort_unstable_by(f64::total_cmp);
-    edges.dedup_by(|next, kept| *next - *kept < EPSILON);
-    edges
-}
+/// Coordinates of a joined shape closer than this may become one (`Shapes.EPSILON`, and some to spare).
+const CLOSE: f64 = 2.0e-7;
+/// The most 64-bit words the faces of one axis may take together: 8 MiB. Above it their pairs are joined one by one.
+const MOST_WORDS: usize = 1 << 20;
 
 /// `occludes[a * n + b]` for every two of the `n` `shapes` that can meet, given each cell's faces by direction. A face
 /// only ever meets one that crosses the same axis (Down and Up, North and South, West and East); the rest stay false.
 pub(super) fn table(
     shapes: &[VoxelShape],
     cells: impl Iterator<Item = [u16; 6]> + Clone,
-) -> Vec<bool> {
+) -> Result<Vec<bool>, ShapeError> {
     let n = shapes.len();
     let mut occludes = vec![false; n * n];
     for (pair, axis) in [1, 2, 0].into_iter().enumerate() {
@@ -33,34 +22,66 @@ pub(super) fn table(
         ids.push(EMPTY);
         ids.sort_unstable();
         ids.dedup();
-        cover(shapes, &ids, axis, &mut occludes);
+        cover(shapes, &ids, axis, &mut occludes)?;
     }
     // A full face covers any other.
     for other in 0..n {
         occludes[FULL as usize * n + other] = true;
         occludes[other * n + FULL as usize] = true;
     }
-    occludes
+    Ok(occludes)
+}
+
+/// `Shapes.faceShapeOccludes`, as it is written: the two faces' union covers the whole square.
+fn joined(a: &VoxelShape, b: &VoxelShape) -> Result<bool, ShapeError> {
+    let union = a.join_unoptimized(b, ShapeOp::OR)?;
+    Ok(!VoxelShape::block().join_is_not_empty(&union, ShapeOp::ONLY_FIRST)?)
+}
+
+fn sorted(mut edges: Vec<f64>) -> Vec<f64> {
+    edges.sort_unstable_by(f64::total_cmp);
+    edges.dedup();
+    edges
+}
+
+/// A face's coordinates along `axis` and the square's own, ascending.
+fn edges(shape: &VoxelShape, axis: Axis) -> Vec<f64> {
+    let own = shape.coordinates(axis).iter().map(|c| c.clamp(0.0, 1.0));
+    sorted(own.chain([0.0, 1.0]).collect())
+}
+
+/// Whether two different ones of these ascending coordinates are so close that a join may make them one.
+fn close(edges: &[f64]) -> bool {
+    edges.windows(2).any(|two| two[1] - two[0] < CLOSE)
 }
 
 /// Fill `occludes[a * n + b]` for every two of `ids`, the faces that cross `axis` (they fill the block along it):
 /// true when the two together cover the whole square.
-fn cover(shapes: &[VoxelShape], ids: &[u16], axis: usize, occludes: &mut [bool]) {
+fn cover(
+    shapes: &[VoxelShape],
+    ids: &[u16],
+    axis: usize,
+    occludes: &mut [bool],
+) -> Result<(), ShapeError> {
     let across = [(axis + 1) % 3, (axis + 2) % 3];
-    let boxes = || ids.iter().flat_map(|&id| shapes[id as usize].boxes());
-    let [us, vs] = across.map(|axis| edges(boxes(), axis));
+    let axes = across.map(|axis| Axis::ALL[axis]);
+    let own: Vec<[Vec<f64>; 2]> = ids
+        .iter()
+        .map(|&id| axes.map(|axis| edges(&shapes[id as usize], axis)))
+        .collect();
+    let [us, vs] =
+        [0, 1].map(|i| sorted(own.iter().flat_map(|own| own[i].iter().copied()).collect()));
     let (width, height) = (us.len() - 1, vs.len() - 1);
     let words = (width * height).div_ceil(64);
-    let at = |edges: &[f64], value: f64| {
-        edges
-            .partition_point(|&edge| edge < value - EPSILON)
-            .min(edges.len() - 1)
-    };
-    // One bit per cell between neighbouring edges, set where the face does NOT reach.
-    let mut open = vec![0u64; words * ids.len()];
+    let on_bits = words.saturating_mul(ids.len()) <= MOST_WORDS;
+    // One bit per cell between neighbouring edges, set where the face does NOT reach. The bits past the last cell are
+    // set in no face.
+    let mut open = vec![!0u64; if on_bits { words * ids.len() } else { 0 }];
+    let at =
+        |edges: &[f64], value: f64| edges.partition_point(|&edge| edge < value.clamp(0.0, 1.0));
     for (&id, open) in ids.iter().zip(open.chunks_exact_mut(words)) {
-        for cell in 0..width * height {
-            open[cell / 64] |= 1 << (cell % 64);
+        if width * height % 64 != 0 {
+            open[words - 1] = (1 << (width * height % 64)) - 1;
         }
         for b in shapes[id as usize].boxes() {
             let (min, max) = (b.min_position().components(), b.max_position().components());
@@ -72,21 +93,51 @@ fn cover(shapes: &[VoxelShape], ids: &[u16], axis: usize, occludes: &mut [bool])
             }
         }
     }
+    // The bits tell edges apart that a join of two faces makes one. Only faces with an edge close to another's can
+    // make such a pair, and only those pairs are looked at.
+    let near = [&us, &vs].map(|all| {
+        let mut near = vec![false; all.len()];
+        for i in 1..all.len() {
+            if all[i] - all[i - 1] < CLOSE {
+                near[i - 1] = true;
+                near[i] = true;
+            }
+        }
+        near
+    });
+    let suspect: Vec<bool> = own
+        .iter()
+        .map(|own| {
+            let is_near =
+                |(i, all): (usize, &Vec<f64>)| own[i].iter().any(|&e| near[i][at(all, e)]);
+            [&us, &vs].into_iter().enumerate().any(is_near)
+        })
+        .collect();
+    let merges = |i: usize, j: usize| {
+        let both = |side: usize| sorted([&own[i][side][..], &own[j][side][..]].concat());
+        (suspect[i] || suspect[j]) && (close(&both(0)) || close(&both(1)))
+    };
     let n = shapes.len();
-    for (i, a) in open.chunks_exact(words).enumerate() {
-        for (j, b) in open.chunks_exact(words).enumerate().skip(i) {
-            let covered = a.iter().zip(b).all(|(a, b)| a & b == 0);
+    for i in 0..ids.len() {
+        for j in i..ids.len() {
             let (a, b) = (ids[i] as usize, ids[j] as usize);
+            let covered = if on_bits && !merges(i, j) {
+                let of = |i: usize| &open[i * words..][..words];
+                of(i).iter().zip(of(j)).all(|(a, b)| a & b == 0)
+            } else {
+                joined(&shapes[a], &shapes[b])?
+            };
             occludes[a * n + b] = covered;
             occludes[b * n + a] = covered;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_core::geometry::{Direction, ShapeOp};
+    use horizon_core::geometry::Direction;
 
     /// Faces of shapes with edges on sixteenths and on thirds, some of them complements of others.
     fn shapes() -> Vec<VoxelShape> {
@@ -142,7 +193,7 @@ mod tests {
                 })
             })
             .collect();
-        let occludes = table(&faces, cells.iter().copied());
+        let occludes = table(&faces, cells.iter().copied()).unwrap();
         let (mut covered, mut open) = (0, 0);
         for from in &cells {
             for to in &cells {
@@ -165,5 +216,55 @@ mod tests {
             covered > 1000 && open > 1000,
             "{covered} covered, {open} open"
         );
+    }
+
+    /// Whether Y faces that span all of Z, with these X intervals, cover the square: the first with the second.
+    fn first_two_cover(spans: &[[f64; 2]]) -> bool {
+        let mut faces = vec![VoxelShape::empty(), VoxelShape::block()];
+        for &[from, to] in spans {
+            let coords = [vec![from, to], vec![0.0, 1.0], vec![0.0, 1.0]];
+            faces.push(VoxelShape::from_grid(coords, &[true]).unwrap());
+        }
+        let cells: Vec<[u16; 6]> = (2..faces.len() as u16)
+            .map(|id| [id, id, EMPTY, EMPTY, EMPTY, EMPTY])
+            .collect();
+        let occludes = table(&faces, cells.into_iter()).unwrap();
+        let covered = occludes[2 * faces.len() + 3];
+        assert_eq!(covered, joined(&faces[2], &faces[3]).unwrap());
+        covered
+    }
+
+    #[test]
+    fn a_third_face_changes_nothing_for_two_whose_edges_all_but_meet() {
+        let two = [[0.0, 0.37], [0.370_000_075, 1.0]];
+        assert!(first_two_cover(&two));
+        for edge in [0.369_999_925, 0.370_000_037, 0.370_000_15] {
+            assert!(first_two_cover(&[two[0], two[1], [0.0, edge]]), "{edge}");
+        }
+        assert!(!first_two_cover(&[[0.0, 0.37], [0.370_000_3, 1.0]]));
+    }
+
+    #[test]
+    fn faces_with_too_many_edges_for_the_bits_are_joined() {
+        // Each has edges of its own both ways, so the bits would take far more than their share.
+        let mut faces = vec![VoxelShape::empty(), VoxelShape::block()];
+        for i in 0..400 {
+            let [x, z] = [0.3 + f64::from(i) * 0.001, 0.2 + f64::from(i) * 0.001_3];
+            let coords = [
+                vec![0.1 + x / 7.0, x + 0.2],
+                vec![0.0, 1.0],
+                vec![z / 9.0, z],
+            ];
+            faces.push(VoxelShape::from_grid(coords, &[true]).unwrap());
+        }
+        for [from, to] in [[0.0, 0.5], [0.5, 1.0]] {
+            let coords = [vec![from, to], vec![0.0, 1.0], vec![0.0, 1.0]];
+            faces.push(VoxelShape::from_grid(coords, &[true]).unwrap());
+        }
+        let n = faces.len();
+        let cells = (2..n as u16).map(|id| [id, id, EMPTY, EMPTY, EMPTY, EMPTY]);
+        let occludes = table(&faces, cells).unwrap();
+        assert!(occludes[(n - 2) * n + n - 1] && occludes[(n - 1) * n + n - 2]);
+        assert!(!occludes[2 * n + 3] && !occludes[(n - 2) * n + 2]);
     }
 }

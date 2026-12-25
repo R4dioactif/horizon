@@ -33,6 +33,8 @@ struct Probe {
     block_notices: Arc<Mutex<Vec<BlockNotice>>>,
     item_notices: Arc<Mutex<Vec<[i32; 3]>>>,
     switch_slot: Arc<Mutex<bool>>,
+    /// Whether each new half of a door had its block entity when its change was told.
+    halves: Arc<Mutex<Vec<([i32; 3], bool)>>>,
 }
 
 /// The pedestal's block-entity part, kept a separate type from `Probe`: one
@@ -56,6 +58,20 @@ impl BlockEntityPart for ProbeEntity {
 
 #[mod_api::horizon_part]
 impl BlockPart for Probe {
+    fn on_block_state_change(
+        &self,
+        level: mod_api::LevelSide<'_>,
+        event: &mut mod_api::OnBlockStateChangeEvent,
+    ) {
+        let mod_api::LevelSide::Server(level) = level else {
+            return;
+        };
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        if pos[0] == 14 {
+            let entity = level.block_entity_data_at(pos).is_some();
+            self.halves.lock().unwrap().push((pos, entity));
+        }
+    }
     fn set_placed_by(&self, host: &mut dyn ServerHost, event: &mut SetPlacedByEvent<'_>) {
         self.order.lock().unwrap().push("block");
         assert_eq!(event.level.block_state(host, event.pos), Some(event.state));
@@ -353,6 +369,12 @@ fn block_part_set_placed_by_runs_from_code_transactions_and_items() {
                 };
                 assert_eq!(entity.nbt.get(&"Init".into()), Some(&Tag::Int(init)));
             }
+        }
+        // The write that makes the upper half makes its block entity before anyone hears of it.
+        let halves = probe.halves.lock().unwrap().clone();
+        for z in [2, 6] {
+            assert!(halves.contains(&([14, 65, z], true)), "{halves:?}");
+            assert!(!halves.contains(&([14, 65, z], false)), "{halves:?}");
         }
 
         // 8. Unloaded position refuses cleanly and unsubscribed blocks fire no callback.

@@ -2322,6 +2322,9 @@ pub(crate) struct Sim<'a, L: LevelAccess + ?Sized> {
     /// above the build limit during this placement, so vanilla would have
     /// told the placing server player (`sendBuildLimitMessage`).
     pub scaffolding_too_high: bool,
+    /// Where `set_placed_by` is writing the second half of a placed block, whose
+    /// block entity the write makes too (`LevelAccess::ensure_companion_block_entity`).
+    pub(crate) companion: Option<BlockPos>,
 }
 /// A read-only view of a level for the queries that change nothing: `SignalGetter`,
 /// and the block, shape and moving-piston reads its wire connections ask. `Sim`
@@ -2372,6 +2375,7 @@ impl Behaviours {
             signal_ticks: None,
             wire_signal_off: std::cell::Cell::new(false),
             scaffolding_too_high: false,
+            companion: None,
         }
     }
 }

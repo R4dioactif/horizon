@@ -1685,11 +1685,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     /// `Block.setPlacedBy` for the blocks that place companions.
     fn set_placed_by(&mut self, pos: BlockPos, state: BlockStateId) {
         if let Some((at, companion)) = self.placed_companion(pos, state) {
+            self.companion = Some(at);
             self.set_block_and_update(at, companion);
-            let landed = self.state(at);
-            if self.b.block(landed) == self.b.block(companion) {
-                self.level.ensure_companion_block_entity(at, landed);
-            }
+            self.companion = None;
             return;
         }
         let b = self.b;
@@ -2066,6 +2064,7 @@ impl Behaviours {
             signal_ticks: Some(signal_ticks),
             wire_signal_off: std::cell::Cell::new(false),
             scaffolding_too_high: false,
+            companion: None,
         };
         sim.state_for_placement(block, ctx)
     }

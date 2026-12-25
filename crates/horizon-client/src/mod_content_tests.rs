@@ -3806,6 +3806,7 @@ fn a_replacing_mod_tag_reaches_the_root() {
 /// A mod's block tag may name a shared `c:` tag the game has built in, as its item tags do: both
 /// block tag bundles hold it, with what the mods add, and every tag resolves.
 #[test]
+#[ignore = "daily"]
 fn a_mod_block_tag_naming_a_shared_tag_resolves_in_both_bundles() {
     let Some(base) = prepared() else {
         return;
@@ -3818,6 +3819,10 @@ fn a_mod_block_tag_naming_a_shared_tag_resolves_in_both_bundles() {
             (
                 "data/bricks/tags/block/materials.json",
                 r##"{"values": ["#c:cobblestones"]}"##,
+            ),
+            (
+                "data/bricks/tags/block/only_named.json",
+                r##"{"values": ["#c:stones"]}"##,
             ),
             (
                 "data/c/tags/block/cobblestones.json",
@@ -3851,6 +3856,11 @@ fn a_mod_block_tag_naming_a_shared_tag_resolves_in_both_bundles() {
                 "{bundle}: {block}"
             );
         }
+        // No mod has a file for this one.
+        assert!(
+            built.tags["bricks:only_named"].contains(&"minecraft:stone".to_owned()),
+            "{bundle}"
+        );
     }
 }
 

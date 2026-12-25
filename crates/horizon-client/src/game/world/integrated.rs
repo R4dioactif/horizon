@@ -1013,7 +1013,9 @@ impl Game<'_> {
                 return Err(error.into());
             };
             log::warn!("The world does not open: {error}");
-            title.world_failed_to_open(error.to_string());
+            let reason = error.to_string();
+            title.world_failed_to_open(reason.clone());
+            self.world_refused = Some(reason);
             self.perf.cancel_world_opening();
             return Ok(());
         }

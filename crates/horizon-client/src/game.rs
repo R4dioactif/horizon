@@ -1205,6 +1205,9 @@ struct Game<'a> {
     dialogs: dialogs::DialogState,
     /// Single player's server while it loads its world (`Minecraft.doWorldLoad`).
     integrated_starting: Option<integrated::Starting>,
+    /// Why the last world asked for did not open (`open_failed`), for the control
+    /// socket's `open`; the title may show it later, or not at all, if a mod answers so.
+    world_refused: Option<String>,
     world_renderer_ready: bool,
     collision: &'a BlockCollisionRegistry<'a>,
     motion: &'a MotionResources,
@@ -12019,6 +12022,7 @@ impl<'a> Game<'a> {
             code_of_conduct: None,
             dialogs: Default::default(),
             integrated_starting: None,
+            world_refused: None,
             world_renderer_ready: false,
             collision: res.collision(),
             motion: res.motion(),

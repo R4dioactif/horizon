@@ -1458,15 +1458,15 @@ pub fn carry(
                     tags_used(&recipe, &mut convention);
                     let renamed = renamed_ids(&mut recipe);
                     // Kept, so its conditions passed (`recipe_off`): 26.3 has no use for them.
-                    if recipe["type"]
+                    let vanillas = recipe["type"]
                         .as_str()
-                        .is_some_and(|t| t.starts_with("minecraft:"))
-                    {
-                        recipe
-                            .as_object_mut()
-                            .map(|o| o.remove("neoforge:conditions"));
-                    }
-                    let answered = drop_unanswered_conditions(&mut recipe);
+                        .is_some_and(|t| t.starts_with("minecraft:"));
+                    let answered = if vanillas {
+                        (recipe.as_object_mut())
+                            .is_some_and(|o| o.remove("neoforge:conditions").is_some())
+                    } else {
+                        drop_unanswered_conditions(&mut recipe)
+                    };
                     let old_result = result_before_1_20_5(&recipe);
                     let upgraded = !old_result && upgrade_recipe(&mut recipe);
                     if upgraded {
@@ -4934,6 +4934,12 @@ mod tests {
             ),
             ("data/gem/recipe/plain.json", recipe(json!([loaded]))),
             ("data/gem/recipe/off.json", recipe(json!([own]))),
+            (
+                "data/gem/recipe/old.json",
+                json!({"type": "minecraft:stonecutting", "ingredient": {"item": "minecraft:stone"},
+                    "result": {"item": "minecraft:gravel"}, "neoforge:conditions": [own]})
+                .to_string(),
+            ),
         ] {
             zip.start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
@@ -4947,7 +4953,7 @@ mod tests {
         };
         let ran = json!({"type": "press:pressing"});
         let facts: Facts = serde_json::from_value(json!({"blocks": {}, "items": {},
-            "recipes": {"gem:own": ran, "gem:mixed": ran, "gem:plain": ran}}))
+            "recipes": {"gem:own": ran, "gem:mixed": ran, "gem:plain": ran, "gem:old": {"type": "minecraft:stonecutting"}}}))
         .unwrap();
         let out = dir.join("out");
         let report = carry(
@@ -4971,6 +4977,9 @@ mod tests {
             json!([loaded, present])
         );
         assert_eq!(read("plain")["neoforge:conditions"], json!([loaded]));
+        // One of vanilla's types that is otherwise carried as it was.
+        assert!(read("old").get("neoforge:conditions").is_none());
+        assert_eq!(read("old")["result"], json!({"item": "minecraft:gravel"}));
         assert_eq!(report.recipes_off, ["data/gem/recipe/off.json"]);
         fs::remove_dir_all(&dir).unwrap();
     }

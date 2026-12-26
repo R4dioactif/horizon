@@ -1379,11 +1379,7 @@ impl Game<'_> {
         let mut back: Vec<ItemStack> = if self.guest_return_held_cursor(gi) {
             Vec::new()
         } else {
-            self.lan
-                .as_mut()
-                .and_then(|host| host.hub.guests.update(gi, |g| g.carried.take()))
-                .into_iter()
-                .collect()
+            self.guest_take_carried(gi).into_iter().collect()
         };
         let inputs = inputs.into_iter().flatten();
         if gs.kind == StationKind::Beacon {

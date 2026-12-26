@@ -203,3 +203,93 @@ fn a_lock_reads_the_acting_guests_hand() {
         }
     });
 }
+
+/// The stacks of an inventory, then of a cursor, as `(item, count)`.
+fn held(
+    inventory: &[Option<horizon_client::items::ItemStack>],
+    carried: &Option<horizon_client::items::ItemStack>,
+) -> Vec<(String, u32)> {
+    inventory
+        .iter()
+        .chain([carried])
+        .flatten()
+        .map(|stack| (stack.item.to_string(), stack.count))
+        .collect()
+}
+
+/// `AbstractContainerMenu.removed` gives the cursor stack and a crafting table's or workstation's
+/// inputs back to the player whose menu it is, also when it closes in their own turn (a mod opening another menu from
+/// their click). Their items are in the game's fields then, and their record has the outer player's.
+#[test]
+#[ignore = "daily"]
+fn a_menu_closed_in_the_guests_turn_gives_back_their_own_items() {
+    use crate::game::stations::Kind as StationKind;
+    use horizon_client::items::ItemStack;
+    for (in_turn, workstation) in [(false, false), (false, true), (true, false), (true, true)] {
+        with_guests(|game| {
+            let conn = game.lan.as_ref().unwrap().hub.guests[0].conn;
+            game.inventory.fill(None);
+            game.inventory[5] = Some(ItemStack::new("minecraft:dirt", 4));
+            game.carried = Some(ItemStack::new("minecraft:dirt", 1));
+            game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+                guest.inventory.fill(None);
+                guest.inventory[5] = Some(ItemStack::new("minecraft:stone", 9));
+            });
+            if workstation {
+                let kind = StationKind::Grindstone;
+                let opened = game.lan_open_station_at(conn, kind, [1, 64, 1], Vec::new());
+                assert!(matches!(opened, Some(Some(_))));
+            } else {
+                game.lan_open_crafting(conn, [1, 64, 1]);
+            }
+            let host = game.lan.as_mut().unwrap();
+            host.hub.guests.update(0, |guest| {
+                guest.carried = Some(ItemStack::new("minecraft:stone", 2));
+            });
+            let menus = host.menus.get_mut(&conn).unwrap();
+            let mut station = menus.station.take();
+            let mut table = menus.crafting.table.take();
+            let menu = match (&mut station, &mut table) {
+                (Some(station), _) => &mut station.menu,
+                (_, Some(table)) => &mut table.2,
+                _ => unreachable!("a menu was opened"),
+            };
+            let sticks = Some(ItemStack::new("minecraft:stick", 3));
+            menu.set_slot(&game.menu_env(), 1, sticks);
+            let menus = game.lan.as_mut().unwrap().menus.get_mut(&conn).unwrap();
+            *menus.station = station;
+            *menus.crafting.table = table;
+            if in_turn {
+                let closed = game.as_guest(conn, |game| game.guest_close_all(conn));
+                assert!(closed.is_some());
+            } else {
+                game.guest_close_all(conn);
+            }
+            let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+            let mut theirs = held(&guest.inventory, &guest.carried);
+            theirs.sort();
+            assert_eq!(
+                theirs,
+                [
+                    ("minecraft:stick".into(), 3),
+                    ("minecraft:stone".into(), 11)
+                ],
+                "the guest, in their turn: {in_turn}, workstation: {workstation}"
+            );
+            assert!(
+                guest.carried.is_none(),
+                "in their turn: {in_turn}, workstation: {workstation}"
+            );
+            assert_eq!(
+                held(&game.inventory, &None),
+                [("minecraft:dirt".into(), 4)],
+                "the host's inventory, in the guest's turn: {in_turn}, workstation: {workstation}"
+            );
+            assert_eq!(
+                game.carried.as_ref().map(|stack| stack.count),
+                Some(1),
+                "the host's cursor, in the guest's turn: {in_turn}, workstation: {workstation}"
+            );
+        });
+    }
+}

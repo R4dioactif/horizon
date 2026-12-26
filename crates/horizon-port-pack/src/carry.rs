@@ -1207,8 +1207,8 @@ fn unreadable(name: &str, bytes: &mut Vec<u8>) -> Option<String> {
     }
     // The same for a trigger only the mod's Java registers: the unknown name fails the
     // data load, and the world with it.
-    if name.starts_with("data/")
-        && name.contains("/advancement/")
+    if let Some(("data", _, rest)) = split(name)
+        && rest.starts_with("advancement/")
         && let Some(trigger) = mod_trigger(&value["criteria"])
     {
         return Some(format!(
@@ -3308,7 +3308,11 @@ mod tests {
         }
         // Only an advancement has triggers: the same words elsewhere are the mod's own business.
         let text = br#"{"criteria": {"b": {"trigger": "m:ride_builtin"}}}"#;
-        for name in ["data/m/quests/ride.json", "assets/m/advancement/ride.json"] {
+        for name in [
+            "data/m/quests/ride.json",
+            "data/m/quests/advancement/ride.json",
+            "assets/m/advancement/ride.json",
+        ] {
             assert_eq!(unreadable(name, &mut text.to_vec()), None, "{name}");
         }
     }

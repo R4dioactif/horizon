@@ -685,13 +685,7 @@ impl Game<'_> {
         }
         let mut stacks: Vec<ItemStack> = Vec::new();
         if !cursor_held {
-            let carried = self.lan.as_mut().and_then(|host| {
-                host.hub.guests.update(gi, |g| {
-                    g.retained_cursor = false;
-                    g.carried.take()
-                })
-            });
-            stacks.extend(carried);
+            stacks.extend(self.guest_take_carried(gi));
         }
         stacks.extend(grid);
         if let Some(host) = self.lan.as_mut()

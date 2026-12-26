@@ -8,16 +8,29 @@ use std::{
     path::Path,
 };
 
-/// The items and item tags of the root a recipe load reads, for the
-/// `neoforge:item_exists` and `neoforge:tag_empty` conditions. Read on the
+/// The items and item tags of the root a recipe or advancement load reads, for
+/// the `neoforge:item_exists` and `neoforge:tag_empty` conditions. Read on the
 /// first condition that asks, so a load without them never reads them.
-struct RootItems<'a> {
+pub struct RootItems<'a> {
     root: &'a Path,
     overlay: PackOverlay<'a>,
     facts: OnceCell<Option<(HashSet<String>, HashMap<String, HashSet<String>>)>>,
 }
 
-impl RootItems<'_> {
+impl<'a> RootItems<'a> {
+    pub fn new(root: &'a Path, overlay: &PackOverlay<'a>) -> Self {
+        Self {
+            root,
+            overlay: *overlay,
+            facts: OnceCell::new(),
+        }
+    }
+
+    /// Whether a condition has asked: only then can an answer depend on the items.
+    pub fn asked(&self) -> bool {
+        self.facts.get().is_some()
+    }
+
     fn facts(&self) -> Option<&(HashSet<String>, HashMap<String, HashSet<String>>)> {
         self.facts
             .get_or_init(|| {
@@ -68,11 +81,7 @@ impl<'a> Reader<'a> {
                 .with_mod_inventory(inventory.server_ids())
                 .with_diagnostics(),
             filters: crate::recipe_filters::RecipeFilters::load(root, overlay),
-            items: RootItems {
-                root,
-                overlay: *overlay,
-                facts: OnceCell::new(),
-            },
+            items: RootItems::new(root, overlay),
         })
     }
 

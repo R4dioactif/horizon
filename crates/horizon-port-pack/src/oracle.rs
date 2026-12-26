@@ -489,6 +489,13 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
+impl State {
+    /// The light the state gives. A content block with more than 15, the game's brightest, is refused.
+    fn light(&self) -> u8 {
+        self.emission.min(15)
+    }
+}
+
 impl Facts {
     pub fn read(path: &Path) -> Result<Facts, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -599,7 +606,7 @@ impl Facts {
                 "explosion_resistance".into(),
                 json!(block.explosion_resistance),
             );
-            properties.insert("light".into(), json!(s.emission));
+            properties.insert("light".into(), json!(s.light()));
             properties.insert("requires_tool".into(), json!(s.requires_tool));
             properties.insert("friction".into(), json!(block.friction));
             // 26.3's MapColor ids end at 61; the game refuses the whole mod for one past them.
@@ -670,9 +677,9 @@ impl Facts {
         if block
             .states
             .values()
-            .any(|s| ours.is_some_and(|o| o.emission != s.emission))
+            .any(|s| ours.is_some_and(|o| o.light() != s.light()))
         {
-            shapes.insert("state_light".into(), state_table(block, |s| s.emission));
+            shapes.insert("state_light".into(), state_table(block, State::light));
         }
         differences.extend(varying.into_iter().map(str::to_owned));
         if block.custom_class() {
@@ -1319,6 +1326,10 @@ mod tests {
                 "m:hearth": block(&["m.Hearth", class], props.clone(), lamp(15)),
                 "m:torch": block(&["m.Torch", class], props, lamp(0)),
                 "m:glow": block(&["m.Glow", class], json!({}), json!({"": s(9)})),
+                "m:glare": block(&["m.Glare", class], json!({"lit": ["true", "false"]}),
+                    json!({"lit=false": s(16), "lit=true": s(200)})),
+                "m:flash": block(&["m.Flash", class], json!({"lit": ["true", "false"]}),
+                    json!({"lit=false": s(0), "lit=true": s(16)})),
             },
             "items": {}
         }))
@@ -1346,6 +1357,11 @@ mod tests {
         let glow = choice("m:glow");
         assert!(!glow.shapes.contains_key("state_light"));
         assert_eq!(glow.properties["light"], json!(9));
+        // Nothing is brighter than 15, and the game refuses a block that says so.
+        let glare = choice("m:glare");
+        assert!(!glare.shapes.contains_key("state_light"));
+        assert_eq!(glare.properties["light"], json!(15));
+        assert_eq!(light("m:flash", "true"), json!(15));
     }
 
     /// A block whose own properties no vanilla block of its class has takes the

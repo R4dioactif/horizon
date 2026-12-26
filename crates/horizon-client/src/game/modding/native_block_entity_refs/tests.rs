@@ -1019,7 +1019,8 @@ fn an_abort_puts_back_the_lock_and_the_loot_table_roll() {
     });
 }
 
-/// A mod's block entity placed or loaded with a lock saves none once it is taken off.
+/// A mod's block entity placed or loaded with a lock saves the one it is given instead, and none
+/// once it is taken off.
 #[test]
 #[ignore = "daily"]
 fn a_lock_taken_off_a_mod_block_entity_is_not_saved() {
@@ -1041,6 +1042,18 @@ fn a_lock_taken_off_a_mod_block_entity_is_not_saved() {
             .set_block_entity_metadata(key, &Tag::Compound(kept));
         let holder = game.block_entity(level, [0, 64, 0]).unwrap();
         assert!(holder.lock(game).is_some());
+        // Another lock takes its place in the entity's own fields too: a chunk save drops what
+        // was loaded and is no longer there.
+        let other = compound("{items:\"minecraft:clay\"}");
+        assert_eq!(holder.set_lock(game, Some(other.clone())), Ok(true));
+        let Some(BlockEntity::Mod(entity)) = game.world.block_entities.get(&key) else {
+            panic!("no mod block entity");
+        };
+        assert_eq!(
+            entity.nbt.get(&"lock".into()),
+            Some(&Tag::Compound(other.clone()))
+        );
+        assert_eq!(holder.lock(game), Some(other));
         assert_eq!(holder.set_lock(game, None), Ok(true));
         assert!(holder.lock(game).is_none());
         assert_eq!(holder.data(game), Some(compound("{kept:1}")));

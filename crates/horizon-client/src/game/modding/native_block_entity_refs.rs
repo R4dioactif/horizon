@@ -299,7 +299,10 @@ impl Game<'_> {
         if let Some(BlockEntity::Mod(entity)) = self.world.block_entities.get_mut(&key)
             && matches!(entity.nbt.get(&"lock".into()), Some(Tag::Compound(_)))
         {
-            entity.nbt.remove(&"lock".into());
+            match tag.get(&"lock".into()) {
+                Some(new) => entity.nbt.insert("lock".into(), new.clone()),
+                None => entity.nbt.remove(&"lock".into()),
+            };
         }
         self.world.set_block_lock(key, &Tag::Compound(tag));
         self.block_entity_updated(key);

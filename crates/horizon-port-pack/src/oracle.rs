@@ -13,6 +13,9 @@ use std::{
 
 #[derive(Debug, Deserialize)]
 pub struct Facts {
+    /// The namespaces the oracle exported, those with no block or item included.
+    #[serde(default)]
+    pub namespaces: BTreeSet<String>,
     pub blocks: BTreeMap<String, Block>,
     pub items: BTreeMap<String, Item>,
     #[serde(default)]

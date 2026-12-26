@@ -2218,13 +2218,7 @@ fn recipe_never_read(name: &str, facts: Option<&Facts>) -> bool {
     ) else {
         return false;
     };
-    let prefix = format!("{ns}:");
-    let ran = facts
-        .blocks
-        .keys()
-        .chain(facts.items.keys())
-        .any(|id| id.starts_with(&prefix));
-    ran && !recipes.contains_key(&format!("{prefix}{path}"))
+    facts.namespaces.contains(ns) && !recipes.contains_key(&format!("{ns}:{path}"))
 }
 
 /// The items a recipe makes, from every output key the machine converter reads
@@ -5008,19 +5002,16 @@ mod tests {
             assert_eq!(report.unwrap().recipes_off.is_empty(), kept);
             kept
         };
-        let item =
-            |id: &str| json!({id: {"class": "Item", "max_stack_size": 64, "rarity": "common"}});
         assert!(carried(None));
-        let ran = |recipes: Value| json!({"blocks": {}, "items": item("example:bench"), "recipes": recipes});
-        assert!(!carried(Some(ran(json!({})))));
-        assert!(!carried(Some(ran(json!({"other:saw": {}})))));
-        assert!(carried(Some(ran(json!({"example:saw": {}})))));
+        // The namespace may have recipes only, with no block or item of its own.
+        let facts = |namespace: &str, recipes: Value| json!({"namespaces": [namespace], "blocks": {}, "items": {}, "recipes": recipes});
+        assert!(!carried(Some(facts("example", json!({})))));
+        assert!(!carried(Some(facts("example", json!({"other:saw": {}})))));
+        assert!(carried(Some(facts("example", json!({"example:saw": {}})))));
         // Facts of another mod, and facts that don't list recipes, say nothing about this one.
+        assert!(carried(Some(facts("other", json!({})))));
         assert!(carried(Some(
-            json!({"blocks": {}, "items": item("other:bench"), "recipes": {}})
-        )));
-        assert!(carried(Some(
-            json!({"blocks": {}, "items": item("example:bench")})
+            json!({"namespaces": ["example"], "blocks": {}, "items": {}})
         )));
         fs::remove_dir_all(&dir).unwrap();
     }

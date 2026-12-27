@@ -990,6 +990,50 @@ impl super::Game<'_> {
             },
         }
     }
+    /// `menu_quick_move_v2`: like [`Self::api_menu_quick_move`], but a mod may leave nothing of
+    /// `stack`, whose count is then 0. A click no mod took leaves `stack` as it was.
+    pub(in crate::game) fn api_menu_quick_move_v2(
+        &mut self,
+        pos: [i32; 3],
+        entity: &mut crate::containers::ModBlockEntity,
+        container_slots: usize,
+        slot: usize,
+        stack: &mut EngineStack,
+        handled: &mut bool,
+    ) {
+        if !mod_api::__private::has_part_hook(mod_api::HookId::MenuQuickMoveV2) {
+            return;
+        }
+        let (Ok(mut api), Ok(original)) = (entity.try_into_api(), stack.try_into_api()) else {
+            return;
+        };
+        let revision = api.revision();
+        let mut held = Some(original.clone());
+        let mut taken = false;
+        self.native_menu_quick_move_v2(pos, &mut api, container_slots, slot, &mut held, &mut taken);
+        let left = if !taken || held.as_ref() == Some(&original) {
+            Ok(None)
+        } else {
+            held.try_into_engine(self.items())
+                .map(Some)
+                .map_err(|_| BlockEntitySnapshotError::InvalidStack)
+        };
+        if let Ok(left) = finish_block_entity_writeback(
+            entity,
+            &api,
+            revision,
+            self.items(),
+            "menu_quick_move_v2",
+            left,
+        ) {
+            match left {
+                Some(Some(left)) => *stack = left,
+                Some(None) => stack.count = 0,
+                None => {}
+            }
+            *handled = taken;
+        }
+    }
     pub(in crate::game) fn api_menu_quick_move(
         &mut self,
         pos: [i32; 3],

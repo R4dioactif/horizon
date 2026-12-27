@@ -4,13 +4,13 @@
 //! projected into the GUI with their own depth, as the smithing screen draws
 //! its armour stand.
 use super::Game;
-use super::native_block_entity_draw::{BlockEntityDraw, place_turning};
+use super::native_block_entity_draw::{BlockEntityDraw, place_turning, terrain_model_normal};
 use super::native_scene_live::LiveBlockEntity;
 use glam::{Affine3A, DVec3, EulerRot, Mat4, Quat, Vec3};
 use horizon_client::{
     block_entity_render::{
-        BlockAnim, END_GATEWAY_LAYER, END_PORTAL_LAYER, Scene as BlockEntityScene, diffuse_lights,
-        vertex_light,
+        BlockAnim, END_GATEWAY_LAYER, END_PORTAL_LAYER, Scene as BlockEntityScene, diffuse,
+        diffuse_lights, vertex_light,
     },
     containers::BlockEntity,
     gfx,
@@ -689,8 +689,8 @@ fn append_entity_quads(
         ) {
             continue;
         }
-        let terrain = terrain_quad(&q[0]);
-        let sprite = terrain.and_then(|(layer, _)| sprite_for(layer));
+        let terrain = terrain_sprite(&q[0]);
+        let sprite = terrain.and_then(sprite_for);
         if terrain.is_some() && sprite.is_none() {
             continue;
         }
@@ -704,20 +704,19 @@ fn append_entity_quads(
             normal = Vec3::new(f32::from(nx), f32::from(ny), f32::from(nz)).normalize_or_zero();
         }
         let normal = direction(normal);
-        let unbaked = match terrain {
-            Some((_, normal)) => normal.is_some(),
-            None => w.unsigned_abs() >= 64,
+        let shade = match terrain {
+            // By its own normal, as the world lights it: a mirrored model's corners don't give it.
+            Some(_) => terrain_model_normal(&q[0])
+                .map(|n| diffuse(direction(n).normalize_or_zero(), diffuse_lights(false))),
+            None => (w.unsigned_abs() >= 64).then(|| face_shade(normal)),
         };
         quads.push(SceneQuad {
             corners,
             uv: q
                 .each_ref()
-                .map(|v| sprite.map_or(v.uv, |sprite| on_atlas(sprite, v.uv))),
-            color: if unbaked {
-                shaded(q[0].color, face_shade(normal))
-            } else {
-                q[0].color
-            },
+                // A moved texture ends at its sprite's edge, not in the next sprite.
+                .map(|v| sprite.map_or(v.uv, |r| on_atlas(r, v.uv.map(|c| c.clamp(0.0, 1.0))))),
+            color: shade.map_or(q[0].color, |shade| shaded(q[0].color, shade)),
             light: Some([
                 (q[0].light & 0xFF).min(240) as u8 / 16,
                 (q[0].light >> 8 & 0xFF).min(240) as u8 / 16,
@@ -728,19 +727,17 @@ fn append_entity_quads(
     }
 }
 
-/// The sprite layer of a quad drawn from the terrain's sprite arrays, and its normal unless it is
-/// unshaded: `terrain_model` and `fluid_box` give UVs within one sprite, and keep the layer and
-/// the normal in fields of their own. `None` for a quad with UVs on the shared atlas.
-fn terrain_quad(v: &Vertex) -> Option<(u32, Option<Vec3>)> {
+/// The sprite layer of a quad drawn from the terrain's sprite arrays: `terrain_model` and
+/// `fluid_box` give UVs within one sprite, and keep the layer in a field of their own. `None`
+/// for a quad with UVs on the shared atlas.
+fn terrain_sprite(v: &Vertex) -> Option<u32> {
     if !gfx::is_native_terrain(v.layer) {
-        return None;
+        None
+    } else if v.layer & 0xFFFF == gfx::FLUID_OVERLAY {
+        Some(v.glint_uv[0] as u32)
+    } else {
+        Some(v.layer >> 16)
     }
-    if v.layer & 0xFFFF == gfx::FLUID_OVERLAY {
-        return Some((v.glint_uv[0] as u32, None));
-    }
-    let z = f32::from_ne_bytes(v.normal.map(|b| b as u8));
-    let normal = Vec3::new(v.glint_uv[0], v.glint_uv[1], z);
-    Some((v.layer >> 16, (normal != Vec3::ZERO).then_some(normal)))
 }
 
 /// `uv` within `sprite` as a place on the atlas.
@@ -1151,33 +1148,22 @@ mod tests {
         assert!(turned.transform_vector3(Vec3::X).z > 0.99);
     }
 
-    /// A model drawn from the terrain's sprite arrays and a fluid name their sprite, each in
-    /// its own field, and only a shaded model has a normal; other quads are on the atlas.
-    #[test]
-    fn a_quad_of_the_terrains_arrays_tells_its_sprite() {
-        let vertex = |layer, glint_uv, z: f32| Vertex {
-            pos: [0.0; 3],
-            uv: [0.0; 2],
+    /// A quad of the terrain's sprite arrays: its sprite, UVs and normal in their own fields.
+    fn terrain_quad(layer: u32, glint_uv: [f32; 2], z: f32) -> [Vertex; 4] {
+        let corners = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+        corners.map(|[x, z_pos]| Vertex {
+            pos: [x, 0.0, z_pos],
+            uv: [x + 0.5, z_pos],
             layer,
             color: u32::MAX,
             light: 0,
             normal: z.to_ne_bytes().map(|b| b as i8),
             glint_uv,
-        };
-        let model = gfx::TERRAIN_MODEL_CUTOUT_OVERLAY | 279 << 16;
-        assert_eq!(
-            terrain_quad(&vertex(model, [0.6, 0.0], -0.8)),
-            Some((279, Some(Vec3::new(0.6, 0.0, -0.8))))
-        );
-        assert_eq!(
-            terrain_quad(&vertex(model, [0.0; 2], 0.0)),
-            Some((279, None))
-        );
-        assert_eq!(
-            terrain_quad(&vertex(gfx::FLUID_OVERLAY, [41.0, 0.0], 0.0)),
-            Some((41, None))
-        );
-        assert_eq!(terrain_quad(&vertex(0, [0.5; 2], 1.0)), None);
+        })
+    }
+
+    /// The scene quad made of `vertices` whose sprite is layer 279 at (0.25, 0.5)-(0.5, 1).
+    fn scene_quad(vertices: &[Vertex; 4]) -> SceneQuad {
         let sprite = horizon_client::hud::Rect {
             u0: 0.25,
             v0: 0.5,
@@ -1186,7 +1172,44 @@ mod tests {
             w: 16,
             h: 16,
         };
-        assert_eq!(on_atlas(sprite, [0.5, 0.5]), [0.375, 0.75]);
+        let mut quads = Vec::new();
+        append_entity_quads(&mut quads, vertices, &|p| p, &|n| n, &|layer| {
+            (layer == 279).then_some(sprite)
+        });
+        quads.pop().unwrap()
+    }
+
+    /// A model drawn from the terrain's sprite arrays is shaded by the normal it carries, as in
+    /// the world, whichever way its corners go round; a fluid and an unshaded model are not.
+    #[test]
+    fn a_terrain_model_is_shaded_by_its_own_normal() {
+        let model = gfx::TERRAIN_MODEL_CUTOUT_OVERLAY | 279 << 16;
+        let red = |layer, xy, z| scene_quad(&terrain_quad(layer, xy, z)).color & 0xFF;
+        let up = terrain_quad(model, [0.0, 1.0], 0.0);
+        let mut mirrored = up;
+        mirrored.reverse();
+        assert_eq!(scene_quad(&up).color & 0xFF, 255);
+        assert_eq!(scene_quad(&mirrored).color & 0xFF, 255);
+        assert_eq!(red(model, [0.0, -1.0], 0.0), 102);
+        // Turned 45 degrees about Z, where the block formula gives 0.8.
+        let slant = std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(red(model, [slant, slant], 0.0), 255);
+        assert_eq!(red(model, [0.0; 2], 0.0), 255);
+        assert_eq!(red(gfx::FLUID_OVERLAY, [279.0, 0.0], 0.0), 255);
+    }
+
+    /// UVs within a sprite are moved to its place on the atlas, and stop at its edge.
+    #[test]
+    fn a_moved_texture_stays_in_its_sprite() {
+        let quad = terrain_quad(
+            gfx::TERRAIN_MODEL_SOLID_OVERLAY | 279 << 16,
+            [0.0, 1.0],
+            0.0,
+        );
+        assert_eq!(
+            scene_quad(&quad).uv,
+            [[0.375, 0.5], [0.375, 1.0], [0.5, 1.0], [0.5, 0.5]]
+        );
     }
 
     #[test]

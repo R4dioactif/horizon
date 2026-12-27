@@ -5,8 +5,9 @@
 //! client sees ordinary synced slots, and a pickup or shift-click on the menu goes through the
 //! places' own handlers in one transaction. Nothing runs per tick: the mirror is refreshed after
 //! each click on the menu and at each change notice (an `ItemPlace` write to the backing
-//! player's places, queued as `NativeMenuEvent::PlacesChanged` and taken after the write), and
-//! only slots whose stack changed are written. A menu no mod backed never reaches this module's
+//! player's places, or for `EntityItems` places any committed transaction, queued as
+//! `NativeMenuEvent::PlacesChanged` and taken after the write), and only slots whose stack
+//! changed are written. A menu no mod backed never reaches this module's
 //! work: `GuestMenus::slot_places` stays `None` and every path below returns first.
 use super::Game;
 use super::api_values::TryIntoEngine;
@@ -810,6 +811,34 @@ impl Game<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The change notice of a root commit, for menus backed by `EntityItems` places. A mod
+    /// entity's own handler keeps its items where no [`ItemPlace`] names them, so
+    /// [`Self::notice_menu_place_write`] never hears of a hopper or another player changing
+    /// them; every such change is in a transaction, though. Each such menu's places get one look
+    /// after the write, however many commits come before it.
+    pub(in crate::game) fn notice_entity_menu_commit(&mut self) {
+        let Some(lan) = self.lan.as_ref() else {
+            return;
+        };
+        let mut backed: Vec<(u32, u128)> = lan
+            .menus
+            .iter()
+            .filter(|(_, state)| {
+                state.slot_places.as_ref().is_some_and(|backed| {
+                    !backed.noticed
+                        && backed.places.iter().any(|place| {
+                            matches!(place.storage(), MenuSlotStorage::EntityItems { .. })
+                        })
+                })
+            })
+            .filter_map(|(&conn, _)| Some((conn, lan.hub.guest(conn)?.uuid)))
+            .collect();
+        backed.sort_unstable_by_key(|&(conn, _)| conn);
+        for (conn, uuid) in backed {
+            self.queue_menu_refresh(conn, uuid);
         }
     }
 

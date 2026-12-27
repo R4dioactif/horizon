@@ -2238,7 +2238,8 @@ pub(super) mod tests {
         }
     }
 
-    /// Runs `test` with a mod answering `ENTITY_AUTOMATION` for pigs with `bin`.
+    /// Runs `test` with a mod answering `ENTITY_AUTOMATION` for pigs and plain minecarts, and
+    /// `ENTITY_ITEMS` for the minecarts, with `bin`.
     fn with_bin_pigs(bin: &Bin, test: impl FnOnce(&mut super::Game<'_>)) {
         use mod_api::{self, Hooks, Mods};
         struct Pigs(Bin);
@@ -2248,6 +2249,15 @@ pub(super) mod tests {
                 let bin = self.0.clone();
                 r.entity_capability(&ENTITY_AUTOMATION, "minecraft:pig", move |_, _, side| {
                     bin.sides.lock().unwrap().push(side);
+                    Some(Box::new(bin.clone()))
+                });
+                // A plain minecart has no items of the game's own.
+                let bin = self.0.clone();
+                r.entity_capability(&ENTITY_ITEMS, "minecraft:minecart", move |_, _, ()| {
+                    Some(Box::new(bin.clone()))
+                });
+                let bin = self.0.clone();
+                r.entity_capability(&ENTITY_AUTOMATION, "minecraft:minecart", move |_, _, _| {
                     Some(Box::new(bin.clone()))
                 });
             }
@@ -2315,6 +2325,78 @@ pub(super) mod tests {
             let sides = bin.sides.lock().unwrap();
             assert!(!sides.is_empty());
             assert!(sides.iter().all(|side| *side == Some(Direction::Up)));
+        });
+    }
+
+    /// Two players look into a mod entity's items, which only its own handler knows: what a
+    /// hopper puts in and what one of them takes out shows to both, without a click of theirs.
+    #[test]
+    #[ignore = "daily"]
+    fn a_menu_backed_by_a_mod_entitys_items_shows_what_others_move() {
+        use mod_api::__private::game::Fields;
+        let bin = Bin::default();
+        with_bin_pigs(&bin, |game| {
+            open_to_lan(game);
+            hopper_with(game, "down", Some(ItemStack::new("minecraft:stick", 3)));
+            let at = Vec3::new(0.5, 63.0, 0.5);
+            game.carts.push(Minecart::new(700, CartKind::Rideable, at));
+            let mut menus = Vec::new();
+            for conn in [1, 2] {
+                game.lan.as_mut().unwrap().hub.guests.push(guest(conn));
+                let uuid = u128::from(conn) + 122;
+                let host: &mut dyn ServerHost = game;
+                let window = host
+                    .open_menu(
+                        uuid,
+                        3,
+                        mod_api::Text::literal("bin"),
+                        Vec::new(),
+                        mod_api::MenuReplace::CloseFirst,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let entity = host.entity(700).unwrap();
+                let player = host.menu(uuid, window).unwrap().fields().player;
+                let places = vec![mod_api::MenuSlotPlace::EntityItems { entity, slot: 0 }];
+                assert_eq!(
+                    game.player_back_mod_menu_slots(player, window, places),
+                    Ok(())
+                );
+                menus.push((conn, uuid, window));
+            }
+            let shown = |game: &super::Game<'_>| {
+                [1, 2].map(|conn| {
+                    let guest = game.lan.as_ref().unwrap().hub.guest(conn).unwrap();
+                    guest.native_menu[0].as_ref().map_or(0, |stack| stack.count)
+                })
+            };
+            let queued = |game: &super::Game<'_>| {
+                let hub = &game.lan.as_ref().unwrap().hub;
+                hub.native_menu_events.len()
+            };
+            game.run_native_menu_events();
+            assert_eq!(shown(game), [0, 0]);
+
+            // An aborted transaction asks for no look.
+            let host: &mut dyn ServerHost = game;
+            let _: Result<(), ()> = host.transaction(|_, _| Err(()));
+            assert_eq!(queued(game), 0);
+
+            // Two pushes in a row, one look at each menu.
+            game.hopper_try_move_items((0, 64, 0));
+            game.hoppers.clear();
+            game.hopper_try_move_items((0, 64, 0));
+            assert_eq!(bin.held.lock().unwrap().as_ref().unwrap().1, 2);
+            assert_eq!(queued(game), 2);
+            game.run_native_menu_events();
+            assert_eq!(shown(game), [2, 2]);
+
+            // One player takes them out; the other sees them go.
+            let (_, uuid, window) = menus[0];
+            assert!(game.place_menu_click(uuid, window, 0, 0, 0));
+            game.run_native_menu_events();
+            assert_eq!(shown(game), [0, 0]);
+            assert_eq!(queued(game), 0);
         });
     }
 

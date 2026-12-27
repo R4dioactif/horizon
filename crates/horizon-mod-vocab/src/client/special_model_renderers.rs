@@ -60,7 +60,7 @@ impl SpecialModelContext {
     pub const FRAME: Self = Self::Frame;
 }
 
-/// One quad of a [`SpecialPartContent::Quads`] part. Change the fields of a [`new`](Self::new) one
+/// One quad of a [`SpecialModelPart::quads`] part. Change the fields of a [`new`](Self::new) one
 /// to tint it or make it glow.
 #[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
@@ -95,8 +95,7 @@ impl SpecialModelQuad {
     }
 }
 
-/// What a [`SpecialModelPart`] draws: a resource model of the packs, a nested item stack or the
-/// renderer's own quads.
+/// What a [`SpecialModelPart`] draws: a resource model of the packs or a nested item stack.
 // exhaustive: a closed set of special model part contents matched without a wildcard
 #[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 pub enum SpecialPartContent {
@@ -110,15 +109,14 @@ pub enum SpecialPartContent {
         /// The display context the inner item resolves under.
         display: ItemDisplayContext,
     },
-    /// Geometry the renderer made itself, for an item whose shape or textures come from its stack.
-    Quads(Vec<SpecialModelQuad>),
 }
 
 /// One resource model, nested item stack or list of quads a special model renderer draws.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 pub struct SpecialModelPart {
-    /// What this part draws: a resource model of the packs, a nested item stack or quads.
+    /// What this part draws, unless it has `quads`: a resource model of the packs or a nested item
+    /// stack.
     pub content: SpecialPartContent,
     /// Where it is drawn: a row-major 3×4 affine transform in the special model's space, in
     /// blocks with the origin at the model's corner (a model element's coordinates over 16).
@@ -131,6 +129,10 @@ pub struct SpecialModelPart {
     /// Optional per-layer item display transform; when `None`, inherits the special model's
     /// `base` display transform for the active display context.
     pub item_transform: Option<ItemModelTransform>,
+    /// Geometry the renderer made itself, drawn instead of `content`: for an item whose shape or
+    /// textures come from its stack ([`Self::from_quads`]).
+    #[wire(since = 6, absent = None)]
+    pub quads: Option<Vec<SpecialModelQuad>>,
 }
 
 impl SpecialModelPart {
@@ -144,6 +146,7 @@ impl SpecialModelPart {
             transform: Self::IDENTITY,
             tints: Vec::new(),
             item_transform: None,
+            quads: None,
         }
     }
 
@@ -155,16 +158,15 @@ impl SpecialModelPart {
             transform: Self::IDENTITY,
             tints: Vec::new(),
             item_transform: None,
+            quads: None,
         }
     }
 
-    /// The renderer's own `quads` where the special model is.
-    pub fn quads(quads: Vec<SpecialModelQuad>) -> Self {
+    /// The renderer's own `quads` where the special model is. `content` names no model.
+    pub fn from_quads(quads: Vec<SpecialModelQuad>) -> Self {
         Self {
-            content: SpecialPartContent::Quads(quads),
-            transform: Self::IDENTITY,
-            tints: Vec::new(),
-            item_transform: None,
+            quads: Some(quads),
+            ..Self::new("")
         }
     }
 
@@ -254,7 +256,7 @@ impl From<SpecialModelPart> for ItemModelLayer {
     fn from(part: SpecialModelPart) -> Self {
         let model = match part.content {
             SpecialPartContent::Model(model) => model,
-            SpecialPartContent::Stack { .. } | SpecialPartContent::Quads(_) => String::new(),
+            SpecialPartContent::Stack { .. } => String::new(),
         };
         Self {
             model,
@@ -268,8 +270,7 @@ impl From<SpecialModelPart> for ItemModelLayer {
 /// The most parts one answer of a special model renderer may have: more refuse it.
 pub const MAX_SPECIAL_MODEL_PARTS: usize = 256;
 
-/// The most quads the [`SpecialPartContent::Quads`] parts of one answer may have together: more
-/// refuse it.
+/// The most quads the [`SpecialModelPart::quads`] of one answer may have together: more refuse it.
 pub const MAX_SPECIAL_MODEL_QUADS: usize = 16_384;
 
 /// The most nested item stack parts expanded across one top-level item draw: more refuse the

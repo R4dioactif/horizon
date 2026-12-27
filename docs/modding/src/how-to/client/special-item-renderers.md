@@ -78,7 +78,7 @@ vanilla's special models do. The node's own `transformation` applies to every pa
 ## Your own quads
 
 A model file can't hold an item whose shape or textures come from its stack, such as a roof tile made of any
-block the player picks. Answer the geometry instead, with `SpecialModelPart::quads`:
+block the player picks. Answer the geometry instead, with `SpecialModelPart::from_quads`:
 
 ```rust,ignore
 let side = SpecialModelQuad::new(
@@ -86,7 +86,7 @@ let side = SpecialModelQuad::new(
     [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
     "minecraft:block/bricks", // a sprite of the block or item atlas
 );
-Ok(vec![SpecialModelPart::quads(vec![side])])
+Ok(vec![SpecialModelPart::from_quads(vec![side])])
 ```
 
 Positions are in blocks from the model's corner, counter-clockwise seen from the side that shows; UVs run from

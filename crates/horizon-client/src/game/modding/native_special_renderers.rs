@@ -351,10 +351,8 @@ fn checked(parts: &[SpecialModelPart]) -> Result<Vec<SpecialPart>, PartError> {
     }
     let quads: usize = parts
         .iter()
-        .map(|part| match &part.content {
-            SpecialPartContent::Quads(quads) => quads.len(),
-            SpecialPartContent::Model(_) | SpecialPartContent::Stack { .. } => 0,
-        })
+        .flat_map(|part| &part.quads)
+        .map(Vec::len)
         .sum();
     if quads > mod_api::MAX_SPECIAL_MODEL_QUADS {
         return Err(PartError::Renderer(format!(
@@ -366,9 +364,9 @@ fn checked(parts: &[SpecialModelPart]) -> Result<Vec<SpecialPart>, PartError> {
         .iter()
         .map(|part| {
             let label = match &part.content {
+                _ if part.quads.is_some() => "quads",
                 SpecialPartContent::Model(model) => model.as_str(),
                 SpecialPartContent::Stack { .. } => "nested stack",
-                SpecialPartContent::Quads(_) => "quads",
             };
             let [a, b, c, d, e, f, g, h, i, j, k, l] = part.transform;
             let pose =
@@ -399,16 +397,16 @@ fn checked(parts: &[SpecialModelPart]) -> Result<Vec<SpecialPart>, PartError> {
                 }
                 None => None,
             };
-            let kind = match &part.content {
-                SpecialPartContent::Model(model) => SpecialPartKind::Model(model.clone()),
-                SpecialPartContent::Quads(quads) => SpecialPartKind::Quads(
+            let kind = match (&part.quads, &part.content) {
+                (Some(quads), _) => SpecialPartKind::Quads(
                     quads
                         .iter()
                         .map(model_quad)
                         .collect::<Result<_, _>>()
                         .map_err(PartError::Renderer)?,
                 ),
-                SpecialPartContent::Stack { stack, display } => {
+                (None, SpecialPartContent::Model(model)) => SpecialPartKind::Model(model.clone()),
+                (None, SpecialPartContent::Stack { stack, display }) => {
                     let display = display_context(*display).map_err(PartError::Renderer)?;
                     let engine_stack = super::api_values::stack_value(stack)
                         .map_err(|e| PartError::Unreadable(format!("nested stack: {e:?}")))?;
@@ -557,7 +555,7 @@ mod tests {
         quad.force_translucent = true;
         let answer = |quads: Vec<mod_api::SpecialModelQuad>| {
             guarded("t:quads", "t:quads", &renderer(), || {
-                Ok(vec![SpecialModelPart::quads(quads)])
+                Ok(vec![SpecialModelPart::from_quads(quads)])
             })
         };
         let parts = answer(vec![quad.clone()]).unwrap();

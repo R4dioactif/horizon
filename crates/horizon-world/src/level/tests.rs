@@ -5498,6 +5498,49 @@ fn a_dry_placements_hooks_read_the_live_signals() {
 
 #[test]
 #[ignore = "daily"]
+fn a_placement_is_agreed_to_with_its_second_half_before_anything_is_written() {
+    use horizon_core::geometry::Vec3;
+
+    let f = fixture();
+    let b = &f.behaviours;
+    let stone = f.registry.default_state("minecraft:stone").unwrap();
+    let mut level = TestLevel::new(b);
+    let mut ticks = Ticks::new(0);
+    let floor = BlockPos::new(0, 0, 0);
+    b.set_block(&mut level, &mut ticks, floor, stone, 3);
+    let ctx = PlaceContext {
+        clicked_pos: floor,
+        face: Direction::Up,
+        hit: Vec3::new(0.5, 1.0, 0.5),
+        inside: false,
+        source: PlacementSource::Player {
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+        },
+        item: "minecraft:oak_door".into(),
+        can_use_game_master_blocks: false,
+    };
+    let reviewed = b.placement_preview(&mut level, &mut ticks, &ctx).unwrap();
+    let (lower, upper) = (BlockPos::new(0, 1, 0), BlockPos::new(0, 2, 0));
+    assert_eq!(reviewed.pos, lower);
+    assert_eq!(reviewed.companion.unwrap().0, upper);
+
+    let refused = b.place_block_if(&mut level, &mut ticks, &ctx, |plan| {
+        assert_eq!(*plan, reviewed);
+        false
+    });
+    assert_eq!(refused, PlaceOutcome::Failed);
+    assert_eq!(level.block_state(lower), b.air());
+    assert_eq!(level.block_state(upper), b.air());
+
+    let placed = b.place_block_if(&mut level, &mut ticks, &ctx, |plan| *plan == reviewed);
+    assert!(matches!(placed, PlaceOutcome::Placed { pos, .. } if pos == lower));
+    assert_ne!(level.block_state(upper), b.air());
+}
+
+#[test]
+#[ignore = "daily"]
 fn survive_hooks_answer_for_the_block() {
     use std::cell::Cell;
 

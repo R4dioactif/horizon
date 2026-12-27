@@ -680,11 +680,14 @@ impl Game<'_> {
             item: stack.item.to_string(),
             can_use_game_master_blocks: self.can_use_game_master_blocks(),
         };
-        let outcome = if self.player_placement_canceled(&ctx, &stack) {
+        let review = self.review_player_placement(&ctx, &stack);
+        let outcome = if review == native_hooks::PlacementReview::Canceled {
             PlaceOutcome::Failed
         } else {
             self.sculk_prepare();
-            self.with_placed_stack(&stack, |b, level, ticks| b.place_block(level, ticks, &ctx))
+            self.with_placed_stack(&stack, |b, level, ticks| {
+                b.place_block_if(level, ticks, &ctx, |plan| review.allows(plan))
+            })
         };
         let too_high = match outcome {
             PlaceOutcome::FailedTooHigh { limit } => Some(limit),

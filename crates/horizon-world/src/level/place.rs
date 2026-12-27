@@ -1864,6 +1864,14 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
 
     /// `BlockItem.place` (and its subclasses' overrides).
     pub(crate) fn place(&mut self, input: &PlaceContext) -> PlaceOutcome {
+        self.place_if(input, |_| true)
+    }
+    /// [`place`](Self::place), once `allow` has agreed to all it is about to write.
+    fn place_if(
+        &mut self,
+        input: &PlaceContext,
+        allow: impl FnOnce(&PlacementPreview) -> bool,
+    ) -> PlaceOutcome {
         let b = self.b;
         let Some((ctx, binding, state)) = self.placement(input) else {
             return if self.scaffolding_too_high {
@@ -1875,6 +1883,14 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             };
         };
         if !self.is_in_valid_bounds(ctx.pos) {
+            return PlaceOutcome::Failed;
+        }
+        let plan = PlacementPreview {
+            pos: ctx.pos,
+            state,
+            companion: self.placed_companion(ctx.pos, state),
+        };
+        if !allow(&plan) {
             return PlaceOutcome::Failed;
         }
 
@@ -2007,6 +2023,30 @@ impl Behaviours {
     ) -> PlaceOutcome {
         self.sim(level, ticks).place(ctx)
     }
+    /// [`place_block`](Self::place_block), asking `allow` about the resolved placement before
+    /// anything is written; `Failed` when it refuses. A caller whose placement was reviewed as a
+    /// [`placement_preview`](Self::placement_preview) commits only that one this way: the review
+    /// can change what the placement rules read.
+    pub fn place_block_if<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        ctx: &PlaceContext,
+        allow: impl FnOnce(&PlacementPreview) -> bool,
+    ) -> PlaceOutcome {
+        self.sim(level, ticks).place_if(ctx, allow)
+    }
+    /// [`place_block`](Self::place_block) on a scratch level: signals are read from `live`,
+    /// ticks are scheduled in `scratch`.
+    pub fn place_block_dry<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        live: &Ticks,
+        scratch: &mut Ticks,
+        ctx: &PlaceContext,
+    ) -> PlaceOutcome {
+        self.dry_sim(level, live, scratch).place(ctx)
+    }
     /// `DirectionalPlaceContext.canPlace`: whether the block at the clicked
     /// position can be replaced by the item (a dispenser places only there).
     pub fn directional_can_place<L: LevelAccess + ?Sized>(
@@ -2071,16 +2111,8 @@ impl Behaviours {
         ctx: &PlacementContext,
     ) -> Option<BlockStateId> {
         let mut scratch_ticks = Ticks::new(0);
-        let mut sim = Sim {
-            b: self,
-            level,
-            ticks: &mut scratch_ticks,
-            signal_ticks: Some(signal_ticks),
-            wire_signal_off: std::cell::Cell::new(false),
-            scaffolding_too_high: false,
-            companion: None,
-        };
-        sim.state_for_placement(block, ctx)
+        self.dry_sim(level, signal_ticks, &mut scratch_ticks)
+            .state_for_placement(block, ctx)
     }
 }
 

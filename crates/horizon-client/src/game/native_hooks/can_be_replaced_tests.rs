@@ -1,6 +1,7 @@
 #![cfg(test)]
 //! `BlockPart::can_be_replaced`: a slab that keeps a label joins only a slab of the same label,
-//! placed by hand and in a remote client's prediction.
+//! placed by hand and in a remote client's prediction; a placement a listener's change moves is
+//! not made, and the prediction reads the live signals.
 use crate::game::native_entity_refs::tests::{bind_local_player, run_fresh_cases, with_game_at};
 use crate::game::{Game, GuestUse, Hit};
 use horizon_client::{chunk::Chunk, items::ItemStack, motion::PlayerMotion};
@@ -11,10 +12,16 @@ use horizon_core::{
 use mod_api::{
     BlockEntityPart, BlockPart, CanBeReplacedEvent, Hooks, LevelHost, ServerHost, SetPlacedByEvent,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const SLAB: &str = "replace_probe:slab";
 const NAME: &str = "minecraft:custom_name";
+
+/// While set, the `entity_place` listener labels the block it is shown "gold", and lets it be.
+static RELABEL: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Default)]
 struct Probe;
@@ -37,7 +44,12 @@ impl BlockPart for Probe {
         event: &mut CanBeReplacedEvent<'_>,
     ) -> Option<bool> {
         let here = level.block_entity_data(event.block_entity?)?;
-        let same = here.get(&"Label".into()) == event.stack.and_then(label).as_ref();
+        let label = event.stack.and_then(label);
+        if label == Some(Tag::String("comparator".into())) {
+            let pos = [event.pos.x, event.pos.y, event.pos.z];
+            return Some(level.try_best_neighbor_signal(pos) == Some(9));
+        }
+        let same = here.get(&"Label".into()) == label.as_ref();
         (!same).then_some(false)
     }
 }
@@ -71,6 +83,20 @@ impl Hooks for Probe {
         event
             .blocks
             .push(mod_api::Block::new(SLAB, "minecraft:oak_slab"));
+    }
+    fn entity_place(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::EntityPlaceEvent,
+    ) -> mod_api::Flow {
+        if RELABEL.load(Ordering::SeqCst) {
+            let level = host.level("minecraft:overworld").unwrap();
+            let pos = [event.pos.x, event.pos.y, event.pos.z];
+            let entity = host.block_entity(level, pos).unwrap();
+            let data = Compound::from([("Label".into(), Tag::String("gold".into()))]);
+            assert_eq!(entity.merge_data(host, data), Ok(true));
+        }
+        mod_api::Flow::Continue
     }
 }
 
@@ -189,5 +215,38 @@ fn a_block_part_decides_whether_a_placed_stack_may_replace_its_block() {
         assert_eq!(game.held().unwrap().count, 4, "a refused stack is kept");
         place(game, &side, slab("brick"));
         assert_eq!(kind(game, [4, 64, 2]), "double");
+
+        // The listener is shown a join and relabels the slab, so the rules now put the stack
+        // above, where no listener looked: nothing is placed.
+        place(game, &floor(8), slab("brick"));
+        RELABEL.store(true, Ordering::SeqCst);
+        place(game, &on_top([8, 64, 2]), slab("brick"));
+        RELABEL.store(false, Ordering::SeqCst);
+        assert_eq!(kind(game, [8, 64, 2]), "bottom");
+        assert_eq!(kind(game, [8, 65, 2]), "minecraft:air");
+        assert_eq!(game.held().unwrap().count, 4, "a stack not placed is kept");
+        place(game, &on_top([8, 64, 2]), slab("gold"));
+        assert_eq!(kind(game, [8, 64, 2]), "double");
+
+        // A rule that reads a comparator gets its live output in the client's prediction.
+        place(game, &floor(10), slab("comparator"));
+        let comparator = horizon_world::chunk::BlockState {
+            name: "minecraft:comparator".into(),
+            properties: [("facing", "east"), ("mode", "compare"), ("powered", "true")]
+                .map(|(key, value)| (key.into(), value.into()))
+                .into(),
+        };
+        let comparator = game.pack.assets.registry.resolve(&comparator).unwrap();
+        game.world.set(11, 64, 2, comparator).unwrap();
+        let output = horizon_core::position::BlockPos::new(11, 64, 2);
+        game.block_ticks.comparator_outputs.insert(output, 9);
+        assert_eq!(dry(game, [10, 64, 2], "comparator"), [10, 64, 2]);
+        // With no room above, only the live output lets the slab be placed at all.
+        game.world.set(10, 65, 2, stone).unwrap();
+        let (hit, stack) = (on_top([10, 64, 2]), slab("comparator"));
+        assert!(game.remote_block_place_can_place(&hit, &stack));
+        game.block_ticks.comparator_outputs.insert(output, 0);
+        assert!(!game.remote_block_place_can_place(&hit, &stack));
+        assert!(game.remote_can_place(&hit, &stack).is_none());
     });
 }

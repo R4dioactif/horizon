@@ -1815,6 +1815,20 @@ impl Behaviours {
     ) -> bool {
         self.sim(level, ticks).set_block(pos, state, flags)
     }
+    /// [`set_block`](Self::set_block) on a scratch level: signals are read from `live`, ticks are
+    /// scheduled in `scratch`.
+    pub fn set_block_dry<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        live: &Ticks,
+        scratch: &mut Ticks,
+        pos: BlockPos,
+        state: BlockStateId,
+        flags: i32,
+    ) -> bool {
+        self.dry_sim(level, live, scratch)
+            .set_block(pos, state, flags)
+    }
     /// `CopperChestBlock.getFromCopperBlock(copperBlock, facing, level, pos)`.
     pub fn copper_chest_from_block<L: LevelAccess + ?Sized>(
         &self,
@@ -2401,6 +2415,19 @@ impl Behaviours {
             wire_signal_off: std::cell::Cell::new(false),
             scaffolding_too_high: false,
             companion: None,
+        }
+    }
+    /// [`sim`](Self::sim) for a dry run: signals are read from `live`, ticks are scheduled in
+    /// `scratch`.
+    pub(crate) fn dry_sim<'a, L: LevelAccess + ?Sized>(
+        &'a self,
+        level: &'a mut L,
+        live: &'a Ticks,
+        scratch: &'a mut Ticks,
+    ) -> Sim<'a, L> {
+        Sim {
+            signal_ticks: Some(live),
+            ..self.sim(level, scratch)
         }
     }
 }

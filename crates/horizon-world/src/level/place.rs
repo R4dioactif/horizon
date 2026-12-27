@@ -13,7 +13,7 @@ use crate::{fluid::FluidState, registry::BlockStateId};
 use horizon_core::{
     geometry::{Axis, Direction, Vec3, trig},
     position::BlockPos,
-    random::RandomSource,
+    random::{LegacyRandom, RandomSource},
 };
 
 /// Whether a placement comes from a player (`BlockPlaceContext` with a player)
@@ -79,6 +79,24 @@ pub struct PlacementPreview {
     pub state: BlockStateId,
     /// The companion half, when the block places one.
     pub companion: Option<(BlockPos, BlockStateId)>,
+}
+
+/// A placement as it was shown for review (`Behaviours::review_placement`), and the random
+/// state it was drawn from, so that placing it draws the same again.
+#[derive(Clone, Debug)]
+pub struct ReviewedPlacement {
+    /// What was shown.
+    pub plan: PlacementPreview,
+    random: LegacyRandom,
+}
+
+/// What `Block.getStateForPlacement` does to the level while a reviewed placement is resolved.
+#[derive(Default)]
+pub(crate) struct Resolving {
+    /// Draws come from this copy instead of the level's generator.
+    random: Option<LegacyRandom>,
+    /// The tick it schedules, kept back until the placement is agreed to.
+    tick: Option<(BlockPos, BlockId, i32)>,
 }
 
 impl PlaceContext {
@@ -939,8 +957,12 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
             Class::Coral => {
                 if !self.coral_scan_for_water(pos) {
-                    let delay = 60 + self.random().next_int_bound(40).unwrap_or(0);
-                    self.schedule_tick(pos, block, delay);
+                    let delay = 60 + self.placement_random().next_int_bound(40).unwrap_or(0);
+                    if let Some(resolving) = &mut self.resolving {
+                        resolving.tick = Some((pos, block, delay));
+                    } else {
+                        self.schedule_tick(pos, block, delay);
+                    }
                 }
                 Some(default)
             }
@@ -1156,7 +1178,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let next = self.rel_state(pos, growth);
                 if !b.is_block(next, head) && !b.is_block(next, body) {
                     if b.block_data(block).is(Class::GrowingPlantHead) {
-                        let age = self.random().next_int_bound(25).unwrap_or(0);
+                        let age = self.placement_random().next_int_bound(25).unwrap_or(0);
                         Some(table.set_int(default, p.age, age))
                     } else {
                         Some(default)
@@ -1862,18 +1884,50 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         state.map(|state| (ctx, binding, state))
     }
 
+    /// The generator `getStateForPlacement` draws from.
+    fn placement_random(&mut self) -> &mut LegacyRandom {
+        match &mut self.resolving {
+            Some(Resolving {
+                random: Some(random),
+                ..
+            }) => random,
+            _ => self.level.random(),
+        }
+    }
+
     /// `BlockItem.place` (and its subclasses' overrides).
     pub(crate) fn place(&mut self, input: &PlaceContext) -> PlaceOutcome {
-        self.place_if(input, |_| true)
+        let resolved = self.placement(input);
+        self.place_resolved(resolved, |_, _| true)
     }
-    /// [`place`](Self::place), once `allow` has agreed to all it is about to write.
-    fn place_if(
+    /// [`place`](Self::place), of nothing but `reviewed`: a placement that now resolves to
+    /// another one writes and schedules nothing.
+    fn place_reviewed(
         &mut self,
         input: &PlaceContext,
-        allow: impl FnOnce(&PlacementPreview) -> bool,
+        reviewed: Option<&ReviewedPlacement>,
+    ) -> PlaceOutcome {
+        self.resolving = Some(Resolving {
+            random: reviewed.map(|reviewed| reviewed.random.clone()),
+            tick: None,
+        });
+        let resolved = self.placement(input);
+        let tick = self.resolving.take().and_then(|resolving| resolving.tick);
+        self.place_resolved(resolved, |sim, plan| {
+            let agreed = reviewed.is_some_and(|reviewed| reviewed.plan == *plan);
+            if agreed && let Some((pos, block, delay)) = tick {
+                sim.schedule_tick(pos, block, delay);
+            }
+            agreed
+        })
+    }
+    fn place_resolved(
+        &mut self,
+        resolved: Option<(PlacementContext, super::data::ItemBinding, BlockStateId)>,
+        allow: impl FnOnce(&mut Self, &PlacementPreview) -> bool,
     ) -> PlaceOutcome {
         let b = self.b;
-        let Some((ctx, binding, state)) = self.placement(input) else {
+        let Some((ctx, binding, state)) = resolved else {
             return if self.scaffolding_too_high {
                 PlaceOutcome::FailedTooHigh {
                     limit: self.level.max_y() - 1,
@@ -1890,7 +1944,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             state,
             companion: self.placed_companion(ctx.pos, state),
         };
-        if !allow(&plan) {
+        if !allow(self, &plan) {
             return PlaceOutcome::Failed;
         }
 
@@ -2023,18 +2077,42 @@ impl Behaviours {
     ) -> PlaceOutcome {
         self.sim(level, ticks).place(ctx)
     }
-    /// [`place_block`](Self::place_block), asking `allow` about the resolved placement before
-    /// anything is written; `Failed` when it refuses. A caller whose placement was reviewed as a
-    /// [`placement_preview`](Self::placement_preview) commits only that one this way: the review
-    /// can change what the placement rules read.
-    pub fn place_block_if<L: LevelAccess + ?Sized>(
+    /// The placement [`place_block`](Self::place_block) would make, for the caller to review
+    /// before it commits it with [`place_block_reviewed`](Self::place_block_reviewed) (None when
+    /// vanilla's placement fails). Nothing is written or scheduled; the level's generator moves
+    /// on as `getStateForPlacement` draws.
+    pub fn review_placement<L: LevelAccess + ?Sized>(
         &self,
         level: &mut L,
         ticks: &mut Ticks,
         ctx: &PlaceContext,
-        allow: impl FnOnce(&PlacementPreview) -> bool,
+    ) -> Option<ReviewedPlacement> {
+        let mut sim = self.sim(level, ticks);
+        let random = sim.random().clone();
+        sim.resolving = Some(Resolving::default());
+        let (placement, _, state) = sim.placement(ctx)?;
+        let companion = sim.placed_companion(placement.pos, state);
+        Some(ReviewedPlacement {
+            plan: PlacementPreview {
+                pos: placement.pos,
+                state,
+                companion,
+            },
+            random,
+        })
+    }
+    /// [`place_block`](Self::place_block) of the `reviewed` placement and no other, with the
+    /// random choices it was reviewed with. `Failed`, with nothing written or scheduled, when it
+    /// now resolves to another position, state or second half (the review can change what the
+    /// placement rules read), or when there was no placement to review.
+    pub fn place_block_reviewed<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        ctx: &PlaceContext,
+        reviewed: Option<&ReviewedPlacement>,
     ) -> PlaceOutcome {
-        self.sim(level, ticks).place_if(ctx, allow)
+        self.sim(level, ticks).place_reviewed(ctx, reviewed)
     }
     /// [`place_block`](Self::place_block) on a scratch level: signals are read from `live`,
     /// ticks are scheduled in `scratch`.

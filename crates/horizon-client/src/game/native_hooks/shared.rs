@@ -37,7 +37,7 @@ enum ScreenDecision {
 }
 
 /// What the mods said to a block about to be placed (`entity_place`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug)]
 pub(in crate::game) enum PlacementReview {
     /// No mod listens.
     Unasked,
@@ -46,19 +46,7 @@ pub(in crate::game) enum PlacementReview {
     /// A mod canceled it.
     Canceled,
     /// The mods let this one be placed.
-    Reviewed(horizon_world::level::PlacementPreview),
-}
-
-impl PlacementReview {
-    /// Whether `plan` may be written: a listener that changes what the placement rules read
-    /// must not send the block to a position or state no listener was shown.
-    pub(in crate::game) fn allows(self, plan: &horizon_world::level::PlacementPreview) -> bool {
-        match self {
-            Self::Unasked => true,
-            Self::Nothing | Self::Canceled => false,
-            Self::Reviewed(reviewed) => reviewed == *plan,
-        }
-    }
+    Reviewed(horizon_world::level::ReviewedPlacement),
 }
 
 fn observed_overlay_id(overlays: &[(bool, &'static str)]) -> Option<&'static str> {
@@ -3370,11 +3358,12 @@ impl Game<'_> {
         if !mod_api::__private::listened(mod_api::HookId::EntityPlace) {
             return PlacementReview::Unasked;
         }
-        let Some(preview) = self.with_placed_stack(stack, |b, level, ticks| {
-            b.placement_preview(level, ticks, ctx)
+        let Some(reviewed) = self.with_placed_stack(stack, |b, level, ticks| {
+            b.review_placement(level, ticks, ctx)
         }) else {
             return PlacementReview::Nothing;
         };
+        let preview = reviewed.plan;
         let against_pos = ctx.placed_against_pos(preview.pos);
         let against = self
             .world
@@ -3389,8 +3378,25 @@ impl Game<'_> {
         ) {
             PlacementReview::Canceled
         } else {
-            PlacementReview::Reviewed(preview)
+            PlacementReview::Reviewed(reviewed)
         }
+    }
+    /// Places what `review` let through: a listener that changes what the placement rules read
+    /// must not send the block to a position or state no listener was shown.
+    pub(super) fn place_reviewed(
+        &mut self,
+        ctx: &PlaceContext,
+        stack: &ItemStack,
+        review: &PlacementReview,
+    ) -> horizon_world::level::PlaceOutcome {
+        self.with_placed_stack(stack, |b, level, ticks| match review {
+            PlacementReview::Unasked => b.place_block(level, ticks, ctx),
+            PlacementReview::Nothing => b.place_block_reviewed(level, ticks, ctx, None),
+            PlacementReview::Canceled => horizon_world::level::PlaceOutcome::Failed,
+            PlacementReview::Reviewed(reviewed) => {
+                b.place_block_reviewed(level, ticks, ctx, Some(reviewed))
+            }
+        })
     }
     /// `MobEvent::PlaceBlock`: a mob sets `state` at `pos` unless a mod
     /// cancels `entity_place`. Enderman attempts use `enderman_place_block`.

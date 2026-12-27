@@ -1034,3 +1034,5 @@ horizon_client::game::persist::save_index::Game<'_>::end_save_index  kind=method
 horizon_client::game::armor_stands::overlaps  kind=fn  #29816
 # Unused `BakedModel::cube` precomputation and `models::cube` removed; `face_shade` is inlined in `models`.
 horizon_client_render::models::cube::CubeStyle  kind=struct  #29829
+# `review_player_placement` returns the reviewed placement, for `place_reviewed` to make that one and no other.
+horizon_client::game::native_hooks::Game<'_>::player_placement_canceled  kind=method  #30041

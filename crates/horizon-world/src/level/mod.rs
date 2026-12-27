@@ -235,7 +235,10 @@ pub enum LandingWrite {
 }
 pub use interact::{InteractionResult, PlayerContext, PlayerEffect, UseBranch, hit_slot};
 pub use pistons::{BlockEventData, MovingPiston};
-pub use place::{PlaceContext, PlaceOutcome, PlacementContext, PlacementPreview, PlacementSource};
+pub use place::{
+    PlaceContext, PlaceOutcome, PlacementContext, PlacementPreview, PlacementSource,
+    ReviewedPlacement,
+};
 pub use portal::PortalShape;
 pub use states::{BlockId, PropKey, StateTable};
 pub use tick::{Precipitation, PrecipitationKind, RandomTickMask, RandomTickMaskUpdate};
@@ -2360,6 +2363,8 @@ pub(crate) struct Sim<'a, L: LevelAccess + ?Sized> {
     /// Where `set_placed_by` is writing the second half of a placed block, whose
     /// block entity the write makes too (`LevelAccess::ensure_companion_block_entity`).
     pub(crate) companion: Option<BlockPos>,
+    /// Set while a placement a caller reviews is resolved (`Behaviours::review_placement`).
+    pub(crate) resolving: Option<place::Resolving>,
 }
 /// A read-only view of a level for the queries that change nothing: `SignalGetter`,
 /// and the block, shape and moving-piston reads its wire connections ask. `Sim`
@@ -2415,6 +2420,7 @@ impl Behaviours {
             wire_signal_off: std::cell::Cell::new(false),
             scaffolding_too_high: false,
             companion: None,
+            resolving: None,
         }
     }
     /// [`sim`](Self::sim) for a dry run: signals are read from `live`, ticks are scheduled in

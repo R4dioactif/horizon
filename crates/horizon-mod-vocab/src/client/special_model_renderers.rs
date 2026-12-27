@@ -270,7 +270,8 @@ impl From<SpecialModelPart> for ItemModelLayer {
 /// The most parts one answer of a special model renderer may have: more refuse it.
 pub const MAX_SPECIAL_MODEL_PARTS: usize = 256;
 
-/// The most quads the [`SpecialModelPart::quads`] of one answer may have together: more refuse it.
+/// The most quads the [`SpecialModelPart::quads`] of one answer may have together, and those of
+/// all the answers in one top-level item draw (nested stacks): more refuse the answer whole.
 pub const MAX_SPECIAL_MODEL_QUADS: usize = 16_384;
 
 /// The most nested item stack parts expanded across one top-level item draw: more refuse the
@@ -298,7 +299,7 @@ pub trait SpecialModelRenderer: Send + Sync + 'static {
     /// and the renderer is asked no more until resources reload. A part naming a model no pack
     /// has refuses the answer too, logged once for the model. A nested stack part that cycles back
     /// to an ancestor stack in the same display context, exceeds [`MAX_NESTED_STACK_PARTS`]
-    /// expansions in one draw, or carries
+    /// expansions in one draw, brings the draw past [`MAX_SPECIAL_MODEL_QUADS`] quads, or carries
     /// an unreadable stack refuses the answer whole, logged once for the item.
     fn extract(
         &self,

@@ -384,7 +384,10 @@ impl ItemRenderState {
                 return None;
             }
             let stored = skin.store.item(baked, skin.frame)?;
-            if renderer.sprites.any_translucent(&stored.runs, baked) {
+            if renderer
+                .sprites
+                .any_translucent(&stored.runs, baked, sprites)
+            {
                 return None;
             }
             rects.clear();
@@ -611,6 +614,17 @@ pub fn argb(color: i32) -> u32 {
     color as u32
 }
 
+/// The atlas sprite a quad of `sprite` draws: the missing one for a name the atlas doesn't have.
+/// A mod names any sprite it likes, so no table may keep a name before this.
+fn drawn_sprite<'a>(sprite: &'a str, sprites: &HashMap<String, Rect>) -> &'a str {
+    let name = sprite_name(sprite);
+    if sprites.contains_key(name) {
+        name
+    } else {
+        crate::hud::MISSING_SPRITE
+    }
+}
+
 /// `ItemFeatureRenderer.prepareMainSubmit` for one cuboid layer.
 fn submit_quads(
     renderer: &ItemRenderer,
@@ -682,7 +696,7 @@ fn submit_quads(
             _ => {
                 let translucent = renderer
                     .sprites
-                    .translucent(sprite_name(&q.material.sprite));
+                    .translucent(drawn_sprite(&q.material.sprite, sprites));
                 last = Some((&q.material.sprite, translucent));
                 translucent
             }
@@ -773,18 +787,24 @@ impl FileSprites {
             return hit;
         }
         self.mask(sprite);
+        // One with no texture file (the missing sprite) is kept too, or every draw loads it again.
         self.translucent
-            .read()
-            .ok()
-            .and_then(|cache| cache.get(sprite).copied())
-            .unwrap_or(false)
+            .write()
+            .is_ok_and(|mut cache| *cache.entry(sprite.to_owned()).or_insert(false))
     }
-    fn any_translucent(&self, runs: &[crate::mobs::skin::ItemRun], baked: &BakedItemModel) -> bool {
+    fn any_translucent(
+        &self,
+        runs: &[crate::mobs::skin::ItemRun],
+        baked: &BakedItemModel,
+        sprites: &HashMap<String, Rect>,
+    ) -> bool {
+        let drawn = |run: &crate::mobs::skin::ItemRun| {
+            drawn_sprite(&baked.quads[run.quad].material.sprite, sprites)
+        };
         if let Ok(cache) = self.translucent.read() {
             let mut all_known = true;
             for run in runs {
-                let sprite = sprite_name(&baked.quads[run.quad].material.sprite);
-                match cache.get(sprite) {
+                match cache.get(drawn(run)) {
                     Some(&true) => return true,
                     Some(&false) => {}
                     None => {
@@ -797,8 +817,7 @@ impl FileSprites {
                 return false;
             }
         }
-        runs.iter()
-            .any(|run| self.translucent(sprite_name(&baked.quads[run.quad].material.sprite)))
+        runs.iter().any(|run| self.translucent(drawn(run)))
     }
     fn png(&self, sprite: &str, directory: &str) -> String {
         crate::atlas_sources::texture_resource(sprite, directory)
@@ -1429,6 +1448,7 @@ impl ItemRenderer {
                     geometry: entry.model,
                     extents: entry.extents,
                     tints,
+                    own_quads: 0,
                 },
                 pose,
                 item_transform,
@@ -1470,6 +1490,7 @@ impl ItemRenderer {
                                 extents: Arc::new(corners(&geometry)),
                                 geometry: Arc::new(geometry),
                                 tints: p.tints.clone(),
+                                own_quads: quads.len(),
                             },
                             pose: p.pose,
                             item_transform: p.item_transform.clone(),
@@ -1532,7 +1553,20 @@ impl ItemRenderer {
                     geometry,
                     extents,
                     tints,
+                    own_quads,
                 } => {
+                    let own_quads = NESTED_STACKS.with(|s| {
+                        s.own_quads.set(s.own_quads.get() + own_quads);
+                        s.own_quads.get()
+                    });
+                    if own_quads > mod_api::MAX_SPECIAL_MODEL_QUADS {
+                        warn_nested_stack_once(
+                            &current_stack.item,
+                            "too many renderers' quads in one draw",
+                        );
+                        refused = true;
+                        break;
+                    }
                     layers.push(LayerRender {
                         geometry: LayerGeometry::Quads(geometry.clone()),
                         tints: tints.clone(),
@@ -1837,6 +1871,8 @@ enum PreparedPartContent {
         geometry: Arc<BakedItemModel>,
         extents: Arc<Vec<Vec3>>,
         tints: Vec<i32>,
+        /// How many of the quads the renderer made itself, not a model file.
+        own_quads: usize,
     },
     Stack {
         stack: StackView,
@@ -1853,6 +1889,8 @@ struct PreparedPart {
 struct NestedStackState {
     depth: std::cell::Cell<usize>,
     expanded: std::cell::Cell<usize>,
+    /// The quads renderers made themselves, over every nested stack.
+    own_quads: std::cell::Cell<usize>,
     active: std::cell::RefCell<Vec<(StackView, DisplayContext)>>,
 }
 thread_local! {
@@ -1860,6 +1898,7 @@ thread_local! {
         NestedStackState {
             depth: std::cell::Cell::new(0),
             expanded: std::cell::Cell::new(0),
+            own_quads: std::cell::Cell::new(0),
             active: std::cell::RefCell::new(Vec::new()),
         }
     };
@@ -1876,8 +1915,9 @@ impl Drop for ResolveDepthGuard {
         NESTED_STACKS.with(|s| {
             let next = s.depth.get().saturating_sub(1);
             s.depth.set(next);
-            if next == 0 && s.expanded.get() > 0 {
+            if next == 0 {
                 s.expanded.set(0);
+                s.own_quads.set(0);
             }
         });
     }

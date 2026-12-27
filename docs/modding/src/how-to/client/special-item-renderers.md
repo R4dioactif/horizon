@@ -91,8 +91,8 @@ Ok(vec![SpecialModelPart::from_quads(vec![side])])
 
 Positions are in blocks from the model's corner, counter-clockwise seen from the side that shows; UVs run from
 0 to 1 across the sprite. Set a quad's `tint_index` to pick one of the part's `tints`, `light_emission` (0 to 15)
-to make it glow, and `force_translucent` to blend it. Quads are shaded and lit as a model's are. One answer may
-have `MAX_SPECIAL_MODEL_QUADS` (16384) of them.
+to make it glow, and `force_translucent` to blend it. Quads are shaded and lit as a model's are. One drawn
+item may have `MAX_SPECIAL_MODEL_QUADS` (16384) of them, its nested stacks' included.
 
 ## Nested stacks
 
@@ -134,7 +134,7 @@ the screen, or changes, is asked again when it is next drawn; a resource reload 
 - A part naming a model no pack has makes that answer draw the missing model, logged once for the
   model.
 - A nested stack part that repeats an ancestor stack in the same display context, exceeds
-  `MAX_NESTED_STACK_PARTS` (64) stack expansions in one draw, or carries an unreadable stack refuses
-  the answer whole and draws the missing model, logged once per item.
+  `MAX_NESTED_STACK_PARTS` (64) stack expansions in one draw, brings the draw past
+  `MAX_SPECIAL_MODEL_QUADS` quads, or carries an unreadable stack refuses the answer whole and draws the missing model, logged once per item.
 
 Renderer answers depend only on stack and configuration. Host-state changes do not invalidate a continuously drawn unchanged stack. Answers drop after all views stop drawing the stack or resources reload.

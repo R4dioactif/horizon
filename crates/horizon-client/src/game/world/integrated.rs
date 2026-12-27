@@ -2763,8 +2763,9 @@ pub(super) mod tests {
                 game.player = None;
                 let asked = std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(300));
+                    let asked = Instant::now();
                     stop(&flags);
-                    Instant::now()
+                    asked
                 });
                 game.settle_spawn().unwrap();
                 let returned = Instant::now();

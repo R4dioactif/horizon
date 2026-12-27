@@ -679,6 +679,7 @@ fn append_entity_quads(
     point: &impl Fn(Vec3) -> Vec3,
     direction: &impl Fn(Vec3) -> Vec3,
     sprite_for: &impl Fn(u32) -> Option<horizon_client::hud::Rect>,
+    atlas: (u32, u32),
 ) {
     for q in vertices.as_chunks::<4>().0 {
         // Beacon-style beams (6) and the End portal and gateway cubes need the entity
@@ -712,10 +713,10 @@ fn append_entity_quads(
         };
         quads.push(SceneQuad {
             corners,
-            uv: q
-                .each_ref()
-                // A moved texture ends at its sprite's edge, not in the next sprite.
-                .map(|v| sprite.map_or(v.uv, |r| on_atlas(r, in_sprite(r, v.uv)))),
+            uv: {
+                let uv = q.each_ref().map(|v| v.uv);
+                sprite.map_or(uv, |r| in_sprite(r, uv, atlas).map(|uv| on_atlas(r, uv)))
+            },
             color: shade.map_or(q[0].color, |shade| shaded(q[0].color, shade)),
             light: Some([
                 (q[0].light & 0xFF).min(240) as u8 / 16,
@@ -740,15 +741,29 @@ fn terrain_sprite(v: &Vertex) -> Option<u32> {
     }
 }
 
-/// `uv` with what lies past the edge of `sprite` moved to the middle of its last texel there: on
-/// the edge itself a face wholly past it would show what is next to the sprite on the atlas.
-fn in_sprite(sprite: horizon_client::hud::Rect, uv: [f32; 2]) -> [f32; 2] {
-    let stop = |c: f32, texels: f32| match c {
-        c if c < 0.0 => 0.5 / texels,
-        c if c > 1.0 => 1.0 - 0.5 / texels,
-        c => c,
-    };
-    [stop(uv[0], sprite.w as f32), stop(uv[1], sprite.h as f32)]
+/// The `uv` of a face with a moved texture, ending at the edges of `sprite`. A face wholly past
+/// an edge gets the middle of the last texel there: the edge itself belongs to what is next to
+/// the sprite on an atlas of size `atlas`.
+fn in_sprite(
+    sprite: horizon_client::hud::Rect,
+    mut uv: [[f32; 2]; 4],
+    atlas: (u32, u32),
+) -> [[f32; 2]; 4] {
+    let (w, h) = sprite.texels(atlas);
+    for (axis, texels) in [w, h].into_iter().enumerate() {
+        let half = 0.5 / texels.max(1) as f32;
+        let (low, high) = if uv.iter().all(|c| c[axis] >= 1.0) {
+            (1.0 - half, 1.0 - half)
+        } else if uv.iter().all(|c| c[axis] <= 0.0) {
+            (half, half)
+        } else {
+            (0.0, 1.0)
+        };
+        for corner in &mut uv {
+            corner[axis] = corner[axis].clamp(low, high);
+        }
+    }
+    uv
 }
 
 /// `uv` within `sprite` as a place on the atlas.
@@ -818,6 +833,7 @@ impl Game<'_> {
             .as_ref()
             .map(|r| &r.lightmap_pixels)
             .filter(|p| p[3] != 0);
+        let atlas = (self.gui.atlas.width, self.gui.atlas.height);
         let sprite_for = |layer| {
             self.pack
                 .layer_names
@@ -1007,7 +1023,14 @@ impl Game<'_> {
                         packed_light(block.light),
                         &mut vertices,
                     );
-                    append_entity_quads(&mut quads, &vertices, &point, &direction, &sprite_for);
+                    append_entity_quads(
+                        &mut quads,
+                        &vertices,
+                        &point,
+                        &direction,
+                        &sprite_for,
+                        atlas,
+                    );
                     if batch.vertices.len() + quads.len() * 6 > SCENE_MAX_VERTICES {
                         return Err(SceneError::TooManyBlocks);
                     }
@@ -1055,7 +1078,14 @@ impl Game<'_> {
                     let (drawn, spins) = draw.into_turning();
                     let mut placed: Vec<Vertex> = Vec::with_capacity(drawn.len());
                     place_turning(&drawn, &spins, time, at, &mut placed);
-                    append_entity_quads(&mut quads, &placed, &point, &direction, &sprite_for);
+                    append_entity_quads(
+                        &mut quads,
+                        &placed,
+                        &point,
+                        &direction,
+                        &sprite_for,
+                        atlas,
+                    );
                 }
             }
             // A block with no light of its own is full bright, its entity's quads too.
@@ -1173,7 +1203,8 @@ mod tests {
         })
     }
 
-    /// The scene quad made of `vertices` whose sprite is layer 279 at (0.25, 0.5)-(0.5, 1).
+    /// The scene quad made of `vertices` whose sprite is layer 279 at (0.25, 0.5)-(0.5, 1), from
+    /// a resource pack with 64 texels where the default one has 16.
     fn scene_quad(vertices: &[Vertex; 4]) -> SceneQuad {
         let sprite = horizon_client::hud::Rect {
             u0: 0.25,
@@ -1184,9 +1215,9 @@ mod tests {
             h: 16,
         };
         let mut quads = Vec::new();
-        append_entity_quads(&mut quads, vertices, &|p| p, &|n| n, &|layer| {
-            (layer == 279).then_some(sprite)
-        });
+        let sprite_for = |layer| (layer == 279).then_some(sprite);
+        let atlas = (256, 128);
+        append_entity_quads(&mut quads, vertices, &|p| p, &|n| n, &sprite_for, atlas);
         quads.pop().unwrap()
     }
 
@@ -1217,17 +1248,25 @@ mod tests {
             [0.0, 1.0],
             0.0,
         );
-        // Half of one of the sprite's 16 texels from its edge, which is at 0.5.
-        let last = 0.5 - 0.25 / 32.0;
         assert_eq!(
             scene_quad(&quad).uv,
-            [[0.375, 0.5], [0.375, 1.0], [last, 1.0], [last, 0.5]]
+            [[0.375, 0.5], [0.375, 1.0], [0.5, 1.0], [0.5, 0.5]]
         );
-        let past = quad.map(|v| Vertex {
-            uv: [v.uv[0] + 1.0, v.uv[1] - 2.0],
-            ..v
+        // The middle of the first and last of its 64 texels: a face wholly past the edge, and
+        // one that lies on it.
+        let (first, last) = (0.5 + 0.5 / 128.0, 0.5 - 0.25 / 128.0);
+        let moved = |u, v| {
+            scene_quad(&quad.map(|c| Vertex {
+                uv: [c.uv[0] + u, c.uv[1] + v],
+                ..c
+            }))
+        };
+        assert_eq!(moved(1.0, -2.0).uv, [[last, first]; 4]);
+        let on_edge = quad.map(|c| Vertex {
+            uv: [1.0, 0.0],
+            ..c
         });
-        assert_eq!(scene_quad(&past).uv, [[last, 0.5 + 0.5 / 32.0]; 4]);
+        assert_eq!(scene_quad(&on_edge).uv, [[last, first]; 4]);
     }
 
     #[test]

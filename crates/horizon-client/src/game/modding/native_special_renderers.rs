@@ -447,15 +447,15 @@ fn model_quad(quad: &mod_api::SpecialModelQuad) -> Result<horizon_assets::bake::
             quad.sprite, quad.light_emission
         ));
     }
+    // An index past any list of tints draws white, as no index does.
     let tint_index = quad
         .tint_index
-        .map_or(Ok(-1), i32::try_from)
-        .map_err(|_| format!("a quad of {} has too high a tint index", quad.sprite))?;
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(-1);
     Ok(horizon_assets::bake::ModelQuad {
         positions: quad.positions,
         uv: quad.uv,
-        facing: horizon_assets::bake::facing(&quad.positions)
-            .unwrap_or(horizon_assets::model::Direction::Up),
+        facing: quad_facing(&quad.positions),
         cull: None,
         material: horizon_assets::model::Material {
             sprite: quad.sprite.clone(),
@@ -470,6 +470,32 @@ fn model_quad(quad: &mod_api::SpecialModelQuad) -> Result<horizon_assets::bake::
         render_type: None,
         shade: true,
     })
+}
+
+/// The side a renderer's quad faces, by all four corners (its diagonals' cross product): three of
+/// them in a line, or coordinates whose product is past an `f32`, still leave it a side. Up for a
+/// quad with no area.
+fn quad_facing(corners: &[[f32; 3]; 4]) -> horizon_assets::model::Direction {
+    use horizon_assets::model::Direction;
+    let across = |to: usize, from: usize| -> [f64; 3] {
+        std::array::from_fn(|i| f64::from(corners[to][i]) - f64::from(corners[from][i]))
+    };
+    let (a, b) = (across(2, 0), across(3, 1));
+    let normal = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let mut best = (0.0, Direction::Up);
+    // The first of two equal sides wins, as in `horizon_assets::bake::facing`.
+    for (direction, dot) in Direction::ALL.into_iter().zip([
+        -normal[1], normal[1], -normal[2], normal[2], -normal[0], normal[0],
+    ]) {
+        if dot > best.0 {
+            best = (dot, direction);
+        }
+    }
+    best.1
 }
 
 fn display_context(display: ItemDisplayContext) -> Result<DisplayContext, String> {
@@ -552,9 +578,32 @@ mod tests {
         assert!(answer(vec![broken]).is_none());
         let mut broken = quad.clone();
         broken.tint_index = Some(u32::MAX);
-        assert!(answer(vec![broken]).is_none());
+        let parts = answer(vec![broken]).unwrap();
+        let SpecialPartKind::Quads(quads) = &parts[0].kind else {
+            panic!("{:?}", parts[0].kind);
+        };
+        assert_eq!(quads[0].tint_index, -1, "past every tint: white");
         assert!(answer(vec![quad.clone(); mod_api::MAX_SPECIAL_MODEL_QUADS]).is_some());
         assert!(answer(vec![quad; mod_api::MAX_SPECIAL_MODEL_QUADS + 1]).is_none());
+    }
+
+    /// A quad with three corners in a line, or very large, is shaded by the side it faces.
+    #[test]
+    fn a_quad_faces_by_all_its_corners() {
+        use horizon_assets::model::Direction;
+        let east = [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 2.0, 0.0], [0.0, 2.0, 1.0]];
+        assert_eq!(quad_facing(&east), Direction::East);
+        let [a, b, c, d] = east;
+        assert_eq!(quad_facing(&[d, c, b, a]), Direction::West);
+        let large = f32::MAX;
+        let south = [
+            [-large, large, 0.0],
+            [-large, -large, 0.0],
+            [large, -large, 0.0],
+            [large, large, 0.0],
+        ];
+        assert_eq!(quad_facing(&south), Direction::South);
+        assert_eq!(quad_facing(&[[1.0; 3]; 4]), Direction::Up, "no area");
     }
 
     /// A renderer's parts reach the resolver posed by their row-major transform and tinted.

@@ -1815,11 +1815,12 @@ fn sprite_layer_key(sprite: &str, mask: Option<&str>) -> String {
 /// `CuboidItemModelWrapper.computeExtents`: the distinct quad corners.
 fn corners(baked: &BakedItemModel) -> Vec<Vec3> {
     let mut out: Vec<Vec3> = Vec::new();
+    let mut seen = FxHashSet::default();
     for q in &baked.quads {
         for p in q.positions {
-            let p = Vec3::from(p);
-            if !out.contains(&p) {
-                out.push(p);
+            // Adding 0.0 makes -0.0 and 0.0 one corner.
+            if seen.insert(p.map(|v| (v + 0.0).to_bits())) {
+                out.push(Vec3::from(p));
             }
         }
     }

@@ -2897,6 +2897,11 @@ impl Game<'_> {
         // Nothing is kept around the spawn while nobody is on.
         self.streaming.radius = -1;
         startup::time("server.settle_spawn", || self.settle_spawn())?;
+        if self.level.spawn.is_none() {
+            // A stop signal ended the search: the ordinary teardown saves, and the next start
+            // searches again.
+            return Ok(());
+        }
         startup::time("server.prepare_levels", || self.prepare_levels())?;
         let net_step = startup::step("server.net_config");
         let gate_lists = lists.clone();
@@ -3468,8 +3473,9 @@ impl Game<'_> {
     /// Load the spawn area and find the world spawn as single player does,
     /// without keeping a player there. A dedicated server only finds the world
     /// spawn (MinecraftServer.setInitialSpawn): a player's spawn is found as
-    /// one joins. However long the terrain takes, as vanilla waits; in single player a stop
-    /// (the player quits, or a crash saves the world) ends the wait.
+    /// one joins. However long the terrain takes, as vanilla waits; a stop ends the wait. In
+    /// single player that is the player quitting or a crash saving the world, on a dedicated
+    /// server a stop signal, which leaves `level.spawn` unset.
     pub(super) fn settle_spawn(&mut self) -> Result<()> {
         let mut told = Instant::now();
         let mut still_loading = || {
@@ -3487,6 +3493,12 @@ impl Game<'_> {
                 let [x, y, z] = loop {
                     if self.stopped_by_a_crash() {
                         return Err("a worker panicked while the world was loading".into());
+                    }
+                    // The tick loop, which takes a stop signal otherwise (`stop_now`), hasn't begun.
+                    if horizon_threads::stop_requests() > 0 {
+                        // Neither the save nor the exit waits for terrain that may never finish.
+                        self.streaming.abandon_generation();
+                        return Ok(());
                     }
                     self.update_world();
                     if let Some(pos) = self.find_world_spawn()? {
@@ -5690,6 +5702,68 @@ mod tests {
             assert_log_lines(&fs::read_to_string(home.join("logs/latest.log")).unwrap());
             fs::remove_dir_all(home).unwrap();
         }
+    }
+
+    /// One stop signal ends a dedicated server's search for its world spawn, though the terrain
+    /// never comes (this fixture streams none), and leaves no spawn. In a process of its own: the
+    /// signals are counted for the whole process, and a second one ends it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[ignore = "daily"]
+    fn a_stop_signal_ends_the_search_for_the_world_spawn() {
+        const CHILD: &str = "HORIZON_TEST_SPAWN_STOP_CHILD";
+        const RETURNED: &str = "the search ended";
+        if std::env::var_os(CHILD).is_some() {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                game.options.execution_role =
+                    crate::game::execution_role::ExecutionRole::DedicatedServer;
+                game.level.spawn = None;
+                game.level.world_spawn = None;
+                horizon_threads::catch_stop_signals();
+                let asked = std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    let sent = Command::new("kill")
+                        .args(["-TERM", &std::process::id().to_string()])
+                        .status()
+                        .unwrap();
+                    assert!(sent.success());
+                });
+                game.settle_spawn().unwrap();
+                assert_eq!(horizon_threads::stop_requests(), 1, "it ended on its own");
+                asked.join().unwrap();
+                assert_eq!((game.level.spawn, game.level.world_spawn), (None, None));
+                println!("{RETURNED}");
+            });
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--include-ignored",
+                "--exact",
+                "game::dedicated::tests::a_stop_signal_ends_the_search_for_the_world_spawn",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("the signal did not end the search");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && text.contains(RETURNED),
+            "{text}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// `BanPlayerCommands.banPlayers` skips a player who `isBanned`, and `BanIpCommands.banIp` refuses an

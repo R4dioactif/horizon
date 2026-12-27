@@ -715,7 +715,7 @@ fn append_entity_quads(
             uv: q
                 .each_ref()
                 // A moved texture ends at its sprite's edge, not in the next sprite.
-                .map(|v| sprite.map_or(v.uv, |r| on_atlas(r, v.uv.map(|c| c.clamp(0.0, 1.0))))),
+                .map(|v| sprite.map_or(v.uv, |r| on_atlas(r, in_sprite(r, v.uv)))),
             color: shade.map_or(q[0].color, |shade| shaded(q[0].color, shade)),
             light: Some([
                 (q[0].light & 0xFF).min(240) as u8 / 16,
@@ -738,6 +738,17 @@ fn terrain_sprite(v: &Vertex) -> Option<u32> {
     } else {
         Some(v.layer >> 16)
     }
+}
+
+/// `uv` with what lies past the edge of `sprite` moved to the middle of its last texel there: on
+/// the edge itself a face wholly past it would show what is next to the sprite on the atlas.
+fn in_sprite(sprite: horizon_client::hud::Rect, uv: [f32; 2]) -> [f32; 2] {
+    let stop = |c: f32, texels: f32| match c {
+        c if c < 0.0 => 0.5 / texels,
+        c if c > 1.0 => 1.0 - 0.5 / texels,
+        c => c,
+    };
+    [stop(uv[0], sprite.w as f32), stop(uv[1], sprite.h as f32)]
 }
 
 /// `uv` within `sprite` as a place on the atlas.
@@ -1206,10 +1217,17 @@ mod tests {
             [0.0, 1.0],
             0.0,
         );
+        // Half of one of the sprite's 16 texels from its edge, which is at 0.5.
+        let last = 0.5 - 0.25 / 32.0;
         assert_eq!(
             scene_quad(&quad).uv,
-            [[0.375, 0.5], [0.375, 1.0], [0.5, 1.0], [0.5, 0.5]]
+            [[0.375, 0.5], [0.375, 1.0], [last, 1.0], [last, 0.5]]
         );
+        let past = quad.map(|v| Vertex {
+            uv: [v.uv[0] + 1.0, v.uv[1] - 2.0],
+            ..v
+        });
+        assert_eq!(scene_quad(&past).uv, [[last, 0.5 + 0.5 / 32.0]; 4]);
     }
 
     #[test]

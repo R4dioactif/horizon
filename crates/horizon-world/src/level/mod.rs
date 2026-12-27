@@ -2360,12 +2360,16 @@ pub struct Signals<'a, L: signal_access::SignalAccess + ?Sized> {
     pub(crate) wire_signal_off: bool,
 }
 impl<'a, L: LevelAccess + ?Sized> Sim<'a, L> {
+    /// The ticks to read signals from: a dry run's live ones, not its scratch ones.
+    pub(crate) fn read_ticks(&self) -> &Ticks {
+        self.signal_ticks.unwrap_or(&*self.ticks)
+    }
     /// This simulation's level, read-only.
     pub(crate) fn signals(&self) -> Signals<'_, L> {
         Signals {
             b: self.b,
             level: &*self.level,
-            ticks: self.signal_ticks.unwrap_or(&*self.ticks),
+            ticks: self.read_ticks(),
             wire_signal_off: self.wire_signal_off.get(),
         }
     }

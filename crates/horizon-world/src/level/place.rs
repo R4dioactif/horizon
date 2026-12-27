@@ -337,7 +337,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     ) -> bool {
         let mut replaceable = None;
         self.level
-            .before_can_be_replaced(self.ticks, pos, state, ctx, &mut replaceable);
+            .before_can_be_replaced(self.read_ticks(), pos, state, ctx, &mut replaceable);
         if let Some(replaceable) = replaceable {
             return replaceable;
         }
@@ -448,7 +448,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let fluid = self.fluid_at(ctx.pos);
         let mut answer = None;
         self.level
-            .before_state_for_placement(self.ticks, default, ctx, fluid, &mut answer);
+            .before_state_for_placement(self.read_ticks(), default, ctx, fluid, &mut answer);
         match answer {
             // A mod's answer, for a state of the block being placed, as
             // vanilla's `getStateForPlacement` returns its own `defaultBlockState`

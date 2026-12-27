@@ -5414,6 +5414,88 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
     assert_eq!(level.block_state(preview.pos), water);
 }
 
+/// A dry run writes to ticks of its own, but the hooks a mod answers it in read the live ones.
+#[test]
+#[ignore = "daily"]
+fn a_dry_placements_hooks_read_the_live_signals() {
+    use crate::fluid::FluidState;
+    use horizon_core::geometry::Vec3;
+
+    struct Reader {
+        inner: TestLevel,
+        comparator: BlockPos,
+        /// The comparator output each hook read.
+        read: RefCell<Vec<(&'static str, Option<i32>)>>,
+    }
+    impl Reader {
+        fn note(&self, hook: &'static str, ticks: &Ticks) {
+            let output = ticks.comparator_outputs.get(&self.comparator).copied();
+            self.read.borrow_mut().push((hook, output));
+        }
+    }
+    impl crate::level::BlockEntityNeighbors for Reader {}
+    impl LevelAccess for Reader {
+        forward_level_access!();
+        fn emit(&mut self, event: LevelEvent) {
+            self.inner.emit(event);
+        }
+        fn before_can_be_replaced(
+            &self,
+            ticks: &Ticks,
+            _: BlockPos,
+            _: BlockStateId,
+            _: &PlacementContext,
+            _: &mut Option<bool>,
+        ) {
+            self.note("can_be_replaced", ticks);
+        }
+        fn before_state_for_placement(
+            &self,
+            ticks: &Ticks,
+            _: BlockStateId,
+            _: &PlacementContext,
+            _: FluidState,
+            _: &mut Option<Option<BlockStateId>>,
+        ) {
+            self.note("state_for_placement", ticks);
+        }
+    }
+    let f = fixture();
+    let b = &f.behaviours;
+    let door = f.registry.default_state("minecraft:oak_door").unwrap();
+    let mut level = Reader {
+        inner: TestLevel::new(b),
+        comparator: BlockPos::new(3, 1, 0),
+        read: RefCell::default(),
+    };
+    let mut live = Ticks::new(0);
+    live.comparator_outputs.insert(level.comparator, 9);
+    let context = PlacementContext {
+        pos: BlockPos::new(0, 1, 0),
+        hit_pos: BlockPos::new(0, 0, 0),
+        face: Direction::Up,
+        hit: Vec3::new(0.5, 1.0, 0.5),
+        inside: false,
+        source: PlacementSource::Player {
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+        },
+        item: "minecraft:oak_door".into(),
+        replace_clicked: false,
+    };
+    // A door asks for its own position, and whether its upper half may go above.
+    let placed = b.state_for_placement_context(&mut level, &live, b.block(door), &context);
+    assert!(placed.is_some());
+    assert_eq!(
+        *level.read.borrow(),
+        [
+            ("state_for_placement", Some(9)),
+            ("can_be_replaced", Some(9))
+        ]
+    );
+}
+
 #[test]
 #[ignore = "daily"]
 fn survive_hooks_answer_for_the_block() {

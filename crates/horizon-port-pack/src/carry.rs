@@ -2387,6 +2387,16 @@ fn own_components(v: &Value, owned: &[&str]) -> bool {
     }
 }
 
+/// Whether `id` is a liquid this recipe makes, as NeoForge's `FluidStack` writes one: `{"id", "amount"}`,
+/// where an item stack has a `count`.
+fn makes_liquid(recipe: &Value, id: &str) -> bool {
+    ["result", "output", "results", "outputs"]
+        .iter()
+        .filter_map(|key| recipe.get(*key))
+        .flat_map(|v| v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice))
+        .any(|v| v["id"] == id && v["amount"].is_number() && v.get("count").is_none())
+}
+
 /// Moves the recipes making or taking an undeclared item of the mod's own namespaces, or naming
 /// one of its own data components ([`own_components`]), and the loot tables doing either, from
 /// `inside` to `outside` ([`Report::recipes_unregistered`], [`Report::loot_tables_unregistered`]).
@@ -2462,6 +2472,7 @@ fn unregistered_files(
                 let mut tables = Vec::new();
                 if kind == "recipe" {
                     items = recipe_results(&file);
+                    items.retain(|item| !makes_liquid(&file, item));
                     items.extend(recipe_ingredients(&file));
                 } else {
                     loot_names(&file, &mut items, &mut tables);
@@ -4278,6 +4289,39 @@ mod tests {
             );
         }
         assert!(report.recipes_unregistered.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A recipe making one of the mod's own liquids isn't one for an item it left out; one making an
+    /// undeclared item is, whatever else it makes.
+    #[test]
+    fn a_recipe_making_a_liquid_is_carried() {
+        let dir = temp_dir("liquid-recipe");
+        let jar = dir.join("liquid.jar");
+        let recipe = |results: &str| {
+            format!(
+                r#"{{"type": "other:mixing", "ingredients": [{{"item": "example:dust"}}], "results": {results}}}"#
+            )
+        };
+        let gas = recipe(r#"[{"amount": 250, "id": "example:gas"}]"#);
+        let both = recipe(r#"[{"amount": 250, "id": "example:gas"}, {"id": "example:dust"}]"#);
+        let ghost = recipe(r#"[{"amount": 250, "id": "example:gas"}, {"id": "example:ghost"}]"#);
+        let model: &[u8] = br#"{"parent": "minecraft:item/generated"}"#;
+        write_jar(
+            &jar,
+            &[
+                ("assets/example/models/item/dust.json", model),
+                ("data/example/recipe/gas.json", gas.as_bytes()),
+                ("data/example/recipe/both.json", both.as_bytes()),
+                ("data/example/recipe/ghost.json", ghost.as_bytes()),
+            ],
+        );
+        let out = dir.join("out");
+        let report = carry_alone(&jar, &out).unwrap();
+        let ghost = "data/example/recipe/ghost.json";
+        assert_eq!(report.recipes_unregistered, [ghost]);
+        assert!(out.join("carry/data/example/recipe/gas.json").exists());
+        assert!(out.join("carry/data/example/recipe/both.json").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

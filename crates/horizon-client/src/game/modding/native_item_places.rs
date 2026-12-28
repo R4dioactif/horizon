@@ -2171,10 +2171,52 @@ pub(super) mod tests {
     struct Bin {
         held: Arc<std::sync::Mutex<Option<(String, u32)>>>,
         sides: Arc<std::sync::Mutex<Vec<Option<Direction>>>>,
+        reads: Arc<std::sync::Mutex<BinReads>>,
+        /// What minecart 701 holds, apart from the others.
+        beside: Arc<std::sync::Mutex<Option<(String, u32)>>>,
+    }
+
+    impl Bin {
+        fn of(&self, cart: mod_api::EntityRef) -> Self {
+            let mut bin = self.clone();
+            if cart.id() == 701 {
+                bin.held = self.beside.clone();
+                bin.reads = Arc::default();
+            }
+            bin
+        }
+    }
+
+    /// What asking a [`Bin`] for its size does besides.
+    #[derive(Default)]
+    struct BinReads {
+        /// Commits an empty transaction.
+        commits: bool,
+        /// Adds an item to what it holds.
+        grows: bool,
+        /// Puts a stick beside, once.
+        spills: bool,
+        /// How often it may still be asked while it does any of these.
+        left: u32,
     }
 
     impl mod_api::ResourceHandler<ItemResource> for Bin {
-        fn size(&self, _: &mut dyn ServerHost) -> usize {
+        fn size(&self, host: &mut dyn ServerHost) -> usize {
+            let mut reads = self.reads.lock().unwrap();
+            if reads.commits {
+                reads.left = reads
+                    .left
+                    .checked_sub(1)
+                    .expect("the menu is read for ever");
+                if reads.grows {
+                    self.held.lock().unwrap().as_mut().unwrap().1 += 1;
+                }
+                if std::mem::take(&mut reads.spills) {
+                    *self.beside.lock().unwrap() = Some(("minecraft:stick".into(), 1));
+                }
+                drop(reads);
+                let _: Result<(), ()> = host.transaction(|_, _| Ok(()));
+            }
             1
         }
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
@@ -2253,8 +2295,8 @@ pub(super) mod tests {
                 });
                 // A plain minecart has no items of the game's own.
                 let bin = self.0.clone();
-                r.entity_capability(&ENTITY_ITEMS, "minecraft:minecart", move |_, _, ()| {
-                    Some(Box::new(bin.clone()))
+                r.entity_capability(&ENTITY_ITEMS, "minecraft:minecart", move |_, cart, ()| {
+                    Some(Box::new(bin.of(cart)))
                 });
                 let bin = self.0.clone();
                 r.entity_capability(&ENTITY_AUTOMATION, "minecraft:minecart", move |_, _, _| {
@@ -2397,6 +2439,214 @@ pub(super) mod tests {
             game.run_native_menu_events();
             assert_eq!(shown(game), [0, 0]);
             assert_eq!(queued(game), 0);
+        });
+    }
+
+    /// Opens a menu over the first items of `carts` for a new guest `conn`: their UUID and the
+    /// window.
+    fn open_bin_menu(game: &mut super::Game<'_>, conn: u32, carts: &[u32]) -> (u128, i32) {
+        use mod_api::__private::game::Fields;
+        let mut guest = guest(conn);
+        guest.dimension = game.dim.id().into();
+        game.lan.as_mut().unwrap().hub.guests.push(guest);
+        let uuid = u128::from(conn) + 122;
+        let host: &mut dyn ServerHost = game;
+        let title = mod_api::Text::literal("bin");
+        let window = host
+            .open_menu(uuid, 3, title, Vec::new(), mod_api::MenuReplace::CloseFirst)
+            .unwrap()
+            .unwrap();
+        let places = carts
+            .iter()
+            .map(|&cart| mod_api::MenuSlotPlace::EntityItems {
+                entity: host.entity(cart).unwrap(),
+                slot: 0,
+            })
+            .collect();
+        let player = host.menu(uuid, window).unwrap().fields().player;
+        assert_eq!(
+            game.player_back_mod_menu_slots(player, window, places),
+            Ok(())
+        );
+        (uuid, window)
+    }
+
+    /// How many items the first slot of the guest's window shows; None once the window or its
+    /// backing is gone.
+    fn bin_shown(game: &super::Game<'_>, conn: u32) -> Option<i32> {
+        let lan = game.lan.as_ref().unwrap();
+        let guest = lan.hub.guest(conn).unwrap();
+        let window = guest.menu.as_ref()?.window;
+        (!game.menu_places_snapshot(conn, window).0.is_empty()).then(|| {
+            guest.native_menu[0]
+                .as_ref()
+                .map_or(0, |stack| stack.count as i32)
+        })
+    }
+
+    fn menu_events(game: &super::Game<'_>) -> usize {
+        game.lan.as_ref().unwrap().hub.native_menu_events.len()
+    }
+
+    /// An entity answers only in its own level: a commit in another one asks for no look at its
+    /// menus, and a look that comes up there waits, rather than closing the window as if the
+    /// entity were gone.
+    #[test]
+    #[ignore = "daily"]
+    fn a_commit_in_another_level_leaves_a_menu_over_a_mod_entity_open() {
+        use super::super::Dim;
+        let bin = Bin::default();
+        with_bin_pigs(&bin, |game| {
+            open_to_lan(game);
+            let home = game.dim;
+            game.enter_level(Dim::Nether).unwrap();
+            let at = Vec3::new(0.5, 63.0, 0.5);
+            game.carts.push(Minecart::new(700, CartKind::Rideable, at));
+            open_bin_menu(game, 1, &[700]);
+            game.run_native_menu_events();
+            assert_eq!(bin_shown(game, 1), Some(0));
+
+            game.enter_level(home).unwrap();
+            let host: &mut dyn ServerHost = game;
+            let _: Result<(), ()> = host.transaction(|_, _| Ok(()));
+            assert_eq!(menu_events(game), 0);
+            game.run_native_menu_events();
+            assert_eq!(bin_shown(game, 1), Some(0));
+
+            // A change in the entity's own level, looked at only after the level was left.
+            game.enter_level(Dim::Nether).unwrap();
+            *bin.held.lock().unwrap() = Some(("minecraft:stick".into(), 4));
+            let host: &mut dyn ServerHost = game;
+            let _: Result<(), ()> = host.transaction(|_, _| Ok(()));
+            assert_eq!(menu_events(game), 1);
+            game.enter_level(home).unwrap();
+            game.run_native_menu_events();
+            assert_eq!(bin_shown(game, 1), Some(0));
+            game.enter_level(Dim::Nether).unwrap();
+            game.run_native_menu_events();
+            assert_eq!(bin_shown(game, 1), Some(4));
+            assert_eq!(menu_events(game), 0);
+
+            // Gone from its own level, it closes the menu.
+            game.carts.remove(0);
+            let host: &mut dyn ServerHost = game;
+            let _: Result<(), ()> = host.transaction(|_, _| Ok(()));
+            game.run_native_menu_events();
+            assert_eq!(bin_shown(game, 1), None);
+        });
+    }
+
+    /// A menu over two entities, one of which went to another level: a commit in either level
+    /// leaves it open, to be told apart at the next click.
+    #[test]
+    #[ignore = "daily"]
+    fn a_commit_leaves_a_menu_over_mod_entities_in_two_levels_open() {
+        use super::super::Dim;
+        let bin = Bin::default();
+        with_bin_pigs(&bin, |game| {
+            open_to_lan(game);
+            let home = game.dim;
+            let at = Vec3::new(0.5, 63.0, 0.5);
+            for id in [700, 701] {
+                game.carts.push(Minecart::new(id, CartKind::Rideable, at));
+            }
+            open_bin_menu(game, 1, &[700, 701]);
+            game.run_native_menu_events();
+            let gone = game.carts.remove(1);
+            game.enter_level(Dim::Nether).unwrap();
+            game.carts.push(gone);
+            for level in [Dim::Nether, home] {
+                game.enter_level(level).unwrap();
+                let host: &mut dyn ServerHost = game;
+                let _: Result<(), ()> = host.transaction(|_, _| Ok(()));
+                game.run_native_menu_events();
+                assert_eq!(bin_shown(game, 1), Some(0), "{level:?}");
+            }
+        });
+    }
+
+    /// Reading one menu may change what another shows, with no change to its own slots or with
+    /// its own menu closing meanwhile: the other menu shows it all the same.
+    #[test]
+    #[ignore = "daily"]
+    fn what_a_handler_moves_while_it_is_read_shows_in_other_menus() {
+        for closes in [false, true] {
+            let bin = Bin::default();
+            with_bin_pigs(&bin, |game| {
+                open_to_lan(game);
+                let at = Vec3::new(0.5, 63.0, 0.5);
+                for id in [700, 701, 702] {
+                    game.carts.push(Minecart::new(id, CartKind::Rideable, at));
+                }
+                // Guest 2's menu is looked at before guest 3's, which stirs it.
+                open_bin_menu(game, 2, &[701]);
+                open_bin_menu(game, 3, &[700, 702]);
+                game.run_native_menu_events();
+                *bin.reads.lock().unwrap() = BinReads {
+                    commits: true,
+                    spills: true,
+                    left: 100,
+                    ..Default::default()
+                };
+                if closes {
+                    game.carts.retain(|cart| cart.id != 702);
+                }
+                let host: &mut dyn ServerHost = game;
+                let _: Result<(), ()> = host.transaction(|_, _| Ok(()));
+                game.run_native_menu_events();
+                game.run_native_menu_events();
+                assert_eq!(bin_shown(game, 2), Some(1), "closes: {closes}");
+                assert_eq!(bin_shown(game, 3), (!closes).then_some(0));
+                game.run_native_menu_events();
+                assert_eq!(menu_events(game), 0);
+            });
+        }
+    }
+
+    /// A handler may commit a transaction while it is only read: that asks for no further look,
+    /// or the looks would never end. One that changes as it is read is looked at again, a round
+    /// at a time.
+    #[test]
+    #[ignore = "daily"]
+    fn a_handler_that_commits_while_it_is_read_does_not_refresh_its_menu_for_ever() {
+        let bin = Bin::default();
+        with_bin_pigs(&bin, |game| {
+            open_to_lan(game);
+            hopper_with(game, "down", Some(ItemStack::new("minecraft:stick", 3)));
+            let at = Vec3::new(0.5, 63.0, 0.5);
+            game.carts.push(Minecart::new(700, CartKind::Rideable, at));
+            open_bin_menu(game, 1, &[700]);
+            open_bin_menu(game, 2, &[700]);
+            game.run_native_menu_events();
+            *bin.reads.lock().unwrap() = BinReads {
+                commits: true,
+                left: 100,
+                ..Default::default()
+            };
+            game.hopper_try_move_items((0, 64, 0));
+            game.run_native_menu_events();
+            assert_eq!([1, 2].map(|conn| bin_shown(game, conn)), [Some(1); 2]);
+            // The looks changed what is shown, so there is one more round, which finds nothing.
+            game.run_native_menu_events();
+            assert_eq!(menu_events(game), 0);
+
+            // A real change still shows.
+            game.hoppers.clear();
+            game.hopper_try_move_items((0, 64, 0));
+            game.run_native_menu_events();
+            assert_eq!([1, 2].map(|conn| bin_shown(game, conn)), [Some(2); 2]);
+
+            // A handler that never settles gets its look each round, and each round ends.
+            bin.reads.lock().unwrap().grows = true;
+            let host: &mut dyn ServerHost = game;
+            let _: Result<(), ()> = host.transaction(|_, _| Ok(()));
+            let mut last = 2;
+            for _ in 0..3 {
+                game.run_native_menu_events();
+                let now = bin_shown(game, 1).unwrap();
+                assert!(now > last, "{now} after {last}");
+                last = now;
+            }
         });
     }
 

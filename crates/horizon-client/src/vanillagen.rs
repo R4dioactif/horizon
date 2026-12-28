@@ -1006,12 +1006,12 @@ impl VanillaTerrain {
     pub fn origin(&self) -> crate::Result<ChunkPos> {
         Ok(self.generator.origin()?)
     }
-    /// Concentric ring positions of a structure set (strongholds), searched
-    /// for now if no chunk needed them yet.
-    pub fn ring_positions(&self, set: &str) -> Option<Vec<ChunkPos>> {
+    /// The concentric ring position of a structure set (strongholds) nearest to block `at`
+    /// (x, z), searched for now if it isn't known yet.
+    pub fn nearest_ring_position(&self, set: &str, at: [i32; 2]) -> Option<ChunkPos> {
         let mut worker = self.query.lock().unwrap_or_else(|e| e.into_inner());
         let worker = worker.get_or_insert_with(|| self.generator.worker());
-        worker.ring_positions(set)
+        worker.nearest_ring_position(set, at)
     }
     /// Searches the concentric rings on a thread of their own, as vanilla's
     /// background executor does, once generation pauses for two seconds

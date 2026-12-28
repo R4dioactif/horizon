@@ -233,5 +233,6 @@ horizon-world worldgen::generator::tests::reduced_far_detail_paints_only_the_top
 horizon-world worldgen::generator::tests::released_caches_generate_the_same_chunks lib daily resources
 horizon-world worldgen::generator::tests::ring_positions_are_shared_by_seed_and_dimension lib daily resources
 horizon-world worldgen::generator::tests::stronghold_rings_match_vanilla lib daily resources
+horizon-world worldgen::generator::tests::the_nearest_stronghold_is_the_same_before_the_rings_are_known lib daily resources
 horizon-world worldgen::generator::tests::worker_reuse_matches_fresh_workers_on_overworld_bundle lib daily resources
 horizon-world worldgen::generator::tests::world_presets_use_their_own_noise_settings lib daily resources

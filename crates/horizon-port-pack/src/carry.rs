@@ -92,6 +92,10 @@ pub struct Report {
     /// Files outside what a content mod may hold (other namespaces, vanilla
     /// data other than tags), kept in `outside/` for review.
     pub outside: Vec<String>,
+    /// Recipes the mod keeps in another namespace, carried under its own id
+    /// ([`own_recipe_path`]): the original file and the new one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub recipes_moved: BTreeMap<String, String>,
     /// Files of the mod's own content the game would refuse, kept in
     /// `outside/` too, with why: a path vanilla does not read (upper case),
     /// JSON that does not parse, a carver of a type written in Java.
@@ -1451,6 +1455,13 @@ pub fn carry(
         } else {
             None
         };
+        let moved = if keep {
+            None
+        } else {
+            own_recipe_path(&name, &bytes, &owned, &present)
+                .filter(|to| !report.recipes_moved.values().any(|other| other == to))
+        };
+        let keep = keep || moved.is_some();
         let off = keep
             && (recipe_off(&name, &bytes, facts, loaded)
                 || renamed && recipe_never_read(&name, facts));
@@ -1458,6 +1469,14 @@ pub fn carry(
             report.recipes_off.push(name.clone());
         }
         let keep = keep && unreadable.is_none() && !off;
+        // From here on the file is the mod's own, under its own name.
+        let name = match moved.filter(|_| keep) {
+            Some(to) => {
+                report.recipes_moved.insert(name, to.clone());
+                to
+            }
+            None => name,
+        };
         if let Some(why) = unreadable {
             report.unreadable.insert(name.clone(), why);
         }
@@ -2219,6 +2238,31 @@ fn recipe_never_read(name: &str, facts: Option<&Facts>) -> bool {
         return false;
     };
     facts.namespaces.contains(ns) && !recipes.contains_key(&format!("{ns}:{path}"))
+}
+
+/// The path under the mod's own id for a recipe it keeps in another namespace (`data/minecraft/recipe/`,
+/// a mod's it adds to), when the recipe makes an item of the mod's own: a content mod can't add files
+/// there, and the namespace only names the recipe. `None` for any other file, and where the mod has a
+/// recipe of that name.
+fn own_recipe_path(
+    name: &str,
+    bytes: &[u8],
+    owned: &[&str],
+    present: &BTreeSet<&str>,
+) -> Option<String> {
+    let ("data", ns, rest) = split(name)? else {
+        return None;
+    };
+    if owned.contains(&ns) || !rest.starts_with("recipe/") || !rest.ends_with(".json") {
+        return None;
+    }
+    let recipe: Value = serde_json::from_slice(bytes).ok()?;
+    let own = recipe_results(&recipe).iter().any(|item| {
+        item.split_once(':')
+            .is_some_and(|(ns, _)| owned.contains(&ns))
+    });
+    let to = format!("data/{}/{rest}", owned.first()?);
+    (own && !present.contains(to.as_str())).then_some(to)
 }
 
 /// The items a recipe makes, from every output key the machine converter reads
@@ -4687,6 +4731,72 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tag, json!({"values": ["minecraft:plains"]}));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A mod's recipe for its own item, kept in vanilla's namespace or another mod's, is carried under
+    /// the mod's id. One for another's item stays outside, as does one whose name the mod already has.
+    /// A recipe whose conditions fail isn't carried.
+    #[test]
+    fn a_recipe_kept_in_another_namespace_is_carried_under_the_mods_own() {
+        let dir = temp_dir("foreign-recipe");
+        let jar = dir.join("foreign.jar");
+        let recipe = |result: &str, more: &str| {
+            format!(
+                r#"{{"type": "minecraft:crafting_shapeless", "ingredients": [{{"item": "minecraft:dirt"}}], "result": {{"id": "{result}", "count": 1}}{more}}}"#
+            )
+        };
+        let own = recipe("example:dust", "");
+        let two = recipe("example:dust", r#", "group": "two""#);
+        let stick = recipe("minecraft:stick", "");
+        let off = recipe(
+            "example:dust",
+            r#", "neoforge:conditions": [{"type": "neoforge:false"}]"#,
+        );
+        let model: &[u8] = br#"{"parent": "minecraft:item/generated"}"#;
+        write_jar(
+            &jar,
+            &[
+                ("assets/example/models/item/dust.json", model),
+                ("data/minecraft/recipe/a/dust.json", own.as_bytes()),
+                ("data/other/recipe/dust_2.json", own.as_bytes()),
+                ("data/other/recipe/a/dust.json", two.as_bytes()),
+                ("data/minecraft/recipe/stick.json", stick.as_bytes()),
+                ("data/example/recipe/taken.json", own.as_bytes()),
+                ("data/other/recipe/taken.json", two.as_bytes()),
+                ("data/other/recipe/off.json", off.as_bytes()),
+                ("data/other/tags/block/brittle.json", br#"{"values": []}"#),
+            ],
+        );
+        let out = dir.join("out");
+        let report = carry_alone(&jar, &out).unwrap();
+        let moved: Vec<_> = report.recipes_moved.iter().collect();
+        let own = |path: &str| format!("data/example/recipe/{path}.json");
+        assert_eq!(
+            moved,
+            [
+                (
+                    &"data/minecraft/recipe/a/dust.json".to_owned(),
+                    &own("a/dust")
+                ),
+                (&"data/other/recipe/dust_2.json".to_owned(), &own("dust_2")),
+            ]
+        );
+        for path in ["a/dust", "dust_2", "taken"] {
+            let text = fs::read_to_string(out.join("carry").join(own(path))).unwrap();
+            assert!(!text.contains("two"), "{path}");
+        }
+        assert!(!out.join("carry").join(own("off")).exists());
+        assert_eq!(
+            report.outside,
+            [
+                "data/other/recipe/a/dust.json",
+                "data/minecraft/recipe/stick.json",
+                "data/other/recipe/taken.json",
+                "data/other/recipe/off.json",
+                "data/other/tags/block/brittle.json",
+            ]
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

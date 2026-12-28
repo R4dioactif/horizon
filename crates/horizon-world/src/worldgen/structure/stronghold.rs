@@ -39,8 +39,8 @@ const SEARCH_CHUNKS: i32 = (SEARCH_QUARTS * 4 + 8 + 15) / 16;
 
 /// How `findNearestMapStructure` compares ring chunks: the square of the distance from block
 /// (`x`, `z`) to the chunk's (8, 8) block. Its height is the same for all of them.
-pub fn ring_distance(chunk: ChunkPos, x: i32, z: i32) -> i64 {
-    let from = |chunk: i32, block: i32| (i64::from(chunk) * 16 + 8 - i64::from(block)).pow(2);
+pub fn ring_distance(chunk: ChunkPos, x: i32, z: i32) -> i128 {
+    let from = |chunk: i32, block: i32| (i128::from(chunk) * 16 + 8 - i128::from(block)).pow(2);
     from(chunk.x, x) + from(chunk.z, z)
 }
 
@@ -62,7 +62,7 @@ impl RingSearch {
     }
     /// The least [`ring_distance`] the search can end at, seen from block (`x`, `z`), known
     /// without its biomes.
-    pub fn least_distance(&self, x: i32, z: i32) -> i64 {
+    pub fn least_distance(&self, x: i32, z: i32) -> i128 {
         let nearest =
             |ring: i32, block: i32| (block >> 4).clamp(ring - SEARCH_CHUNKS, ring + SEARCH_CHUNKS);
         ring_distance(ChunkPos::new(nearest(self.x, x), nearest(self.z, z)), x, z)

@@ -200,12 +200,12 @@ impl RingWork {
         at: [i32; 2],
         ask: &mut dyn FnMut(usize, &dyn Fn(ChunkPos) -> bool) -> Option<(ChunkPos, T)>,
     ) -> Option<(ChunkPos, T)> {
-        let mut order: Vec<(i64, usize)> = (self.searches.iter().enumerate())
+        let mut order: Vec<(i128, usize)> = (self.searches.iter().enumerate())
             .filter(|(_, (of, _))| *of == set)
             .map(|(index, (_, search))| (search.least_distance(at[0], at[1]), index))
             .collect();
         order.sort_unstable();
-        let mut best: Option<((i64, usize), ChunkPos, T)> = None;
+        let mut best: Option<((i128, usize), ChunkPos, T)> = None;
         for (least, index) in order {
             let so_far = best.as_ref().map(|(place, ..)| *place);
             if so_far.is_some_and(|(distance, _)| least > distance) {
@@ -727,7 +727,7 @@ impl StructureState {
             });
         }
         let rings = self.rings(context, &|| true)?;
-        let mut best: Option<(i64, ChunkPos, T)> = None;
+        let mut best: Option<(i128, ChunkPos, T)> = None;
         for &chunk in StructureRegistry::listed_chunks(&self.registry.sets[set], rings)? {
             let distance = ring_distance(chunk, at[0], at[1]);
             if best.as_ref().is_none_or(|(least, ..)| distance < *least)
@@ -1398,7 +1398,7 @@ impl StructureState {
                             .flatten()
                     };
                     let nearest = if set.is_mod_placed() {
-                        let mut nearest: Option<(i64, ChunkPos, String)> = None;
+                        let mut nearest: Option<(i128, ChunkPos, String)> = None;
                         let listed = StructureRegistry::listed_chunks(set, spread_rings);
                         for &c in listed.unwrap_or_default() {
                             let d = ring_distance(c, from[0], from[2]);
@@ -3010,6 +3010,30 @@ mod tests {
             searched < asked * 8,
             "{searched} searches for {asked} questions"
         );
+    }
+
+    /// A caller may ask from anywhere: the squares of such distances don't fit an `i64`.
+    #[test]
+    fn the_nearest_ring_is_right_from_the_ends_of_the_coordinates() {
+        let chunk = ChunkPos::new(-100, 100);
+        let from = |chunk: i32, block: i32| i128::from(chunk) * 16 + 8 - i128::from(block);
+        let (x, z) = (from(-100, i32::MAX), from(100, i32::MIN));
+        let far = ring_distance(chunk, i32::MAX, i32::MIN);
+        assert_eq!(far, x * x + z * z);
+        assert!(far > i128::from(i64::MAX));
+        let searches = ring_searches(1, 32, 3, 128);
+        let ring =
+            |i: usize| searches[i].find(&BTreeSet::new(), &mut |q| vec![BiomeId(0); q.len()]);
+        let work = RingWork::new(vec![(0, searches.clone())]);
+        for x in [i32::MIN, i32::MAX] {
+            for z in [i32::MIN, i32::MAX] {
+                let full = (0..128).min_by_key(|&i| (ring_distance(ring(i), x, z), i));
+                let found = work.nearest(0, [x, z], &mut |i, nearer| {
+                    nearer(ring(i)).then_some((ring(i), i))
+                });
+                assert_eq!(found.map(|f| f.1), full, "from {x}, {z}");
+            }
+        }
     }
 
     /// A search asked later can end exactly as near as the best so far. When it comes first in

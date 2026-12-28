@@ -7,8 +7,9 @@ use serde_json::Value;
 
 /// `DataComponentPredicate.matches` of the predicate `id`.
 pub(super) fn matches(id: &str, predicate: &Value, it: &ItemView, w: &dyn World) -> bool {
-    let predicate = crate::scoreboard::json_to_tag(predicate);
-    eval_sub_predicate(&Views(w), it, id, &predicate, 0)
+    crate::item_data::component_readings(id, predicate)
+        .iter()
+        .any(|predicate| eval_sub_predicate(&Views(w), it, id, predicate, 0))
 }
 
 struct Views<'a>(&'a dyn World);

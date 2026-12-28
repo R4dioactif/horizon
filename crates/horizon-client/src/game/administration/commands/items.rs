@@ -1687,7 +1687,7 @@ impl Game<'_> {
                             Value::String(snbt) => horizon_core::nbt::parse_snbt(snbt)
                                 .map(|(t, _)| t)
                                 .unwrap_or(Tag::Compound(Default::default())),
-                            v => horizon_client::scoreboard::json_to_tag(v),
+                            v => horizon_client::item_data::component_json_to_tag("custom_data", v),
                         };
                         set_custom_data(&mut stack, &tag);
                     }
@@ -1696,9 +1696,9 @@ impl Game<'_> {
                         let components = modifier.field("components");
                         let patch = components.snbt.map_or_else(
                             || {
-                                std::borrow::Cow::Owned(horizon_client::scoreboard::json_to_tag(
-                                    components.json,
-                                ))
+                                std::borrow::Cow::Owned(
+                                    horizon_client::item_data::item_json_to_tag(components.json),
+                                )
                             },
                             std::borrow::Cow::Borrowed,
                         );

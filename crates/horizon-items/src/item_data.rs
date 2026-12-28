@@ -1720,6 +1720,54 @@ pub fn all_bricks(sides: &[Option<ItemStack>; 4]) -> bool {
 /// outer creative stack's (possibly modded) maximum.
 pub const TEMPLATE_COUNTS: std::ops::RangeInclusive<i64> = 1..=99;
 
+/// The components whose value is a tag of any shape: vanilla reads their JSON with
+/// `JsonOps.convertTo`, which gives a number its smallest type. A beehive's occupants
+/// name theirs `entity_data` too.
+const RAW_COMPONENTS: [&str; 4] = [
+    "custom_data",
+    "entity_data",
+    "block_entity_data",
+    "bucket_entity_data",
+];
+
+/// One component's JSON as the NBT its codec reads. A codec takes a number of any type, so
+/// numbers are plain ints, longs and doubles, except inside [`RAW_COMPONENTS`]: there `1` is a
+/// byte and `0.5` a float, as in an ingredient that asks for the item.
+pub fn component_json_to_tag(id: &str, value: &serde_json::Value) -> Tag {
+    RAW_COMPONENTS
+        .contains(&id.strip_prefix("minecraft:").unwrap_or(id))
+        .then(|| horizon_core::json_nbt::json_to_tag(value).ok())
+        .flatten()
+        .unwrap_or_else(|| item_json_to_tag(value))
+}
+
+/// What a predicate's JSON for a component may be saved as: [`component_json_to_tag`], and the
+/// plain ints and doubles that items made by earlier versions hold.
+pub fn component_readings(id: &str, value: &serde_json::Value) -> Vec<Tag> {
+    let typed = component_json_to_tag(id, value);
+    let plain = horizon_client_core::scoreboard::json_to_tag(value);
+    if typed == plain {
+        vec![typed]
+    } else {
+        vec![typed, plain]
+    }
+}
+
+/// An item's JSON (a recipe's result), or a patch of its components, as NBT: each component
+/// in it is read by [`component_json_to_tag`].
+pub fn item_json_to_tag(v: &serde_json::Value) -> Tag {
+    use serde_json::Value;
+    match v {
+        Value::Array(a) => Tag::List(a.iter().map(item_json_to_tag).collect()),
+        Value::Object(o) => Tag::Compound(
+            o.iter()
+                .map(|(id, value)| (id.as_str().into(), component_json_to_tag(id, value)))
+                .collect(),
+        ),
+        plain => horizon_client_core::scoreboard::json_to_tag(plain),
+    }
+}
+
 /// Decodes an `ItemStackTemplate` (an id string, or `{id, count, components}`), as
 /// brewing outputs and `show_item` hover events carry it; `None` when it doesn't decode.
 pub fn template_from(tag: &Tag) -> Option<ItemStack> {

@@ -3634,3 +3634,59 @@ fn a_tick_filter_keeps_criteria_that_ask_for_an_empty_slot() {
         assert_eq!(mask(&item), 1, "{item}");
     }
 }
+
+/// An advancement or predicate that names a crafted item's data in JSON finds it, numbers
+/// and all; also on an item from before a result's `1` became a byte.
+#[test]
+fn an_item_predicate_finds_a_crafted_items_data() {
+    let data = json!({"id": "minecraft:pig", "a": 1, "b": 0.5, "c": [300, 0.1]});
+    for id in [
+        "minecraft:custom_data",
+        "minecraft:entity_data",
+        "minecraft:block_entity_data",
+        "minecraft:bucket_entity_data",
+    ] {
+        let made = crate::crafting::Template::parse(
+            &json!({"id": "minecraft:stick", "count": 1, "components": {id: data}}),
+        )
+        .unwrap()
+        .create();
+        let mut older = crate::items::ItemStack::new("minecraft:stick", 1);
+        older
+            .data_mut()
+            .set_loot_component(id, &Some(crate::scoreboard::json_to_tag(&data)));
+        for (stack, age) in [(&made, "crafted now"), (&older, "crafted before")] {
+            let view = ItemView::of(stack, None);
+            let exact = |want: &Value| item(&json!({"components": {id: want}}), &view, &Flat);
+            assert!(exact(&data), "{id}, {age}, exact");
+            assert!(
+                !exact(&json!({"id": "minecraft:pig", "a": 2})),
+                "{id}, {age}"
+            );
+            if id == "minecraft:custom_data" {
+                let part = |want: Value| item(&json!({"predicates": {id: want}}), &view, &Flat);
+                assert!(part(json!({"a": 1})), "{id}, {age}, a part");
+                assert!(part(json!({"b": 0.5})), "{id}, {age}, a part");
+                assert!(!part(json!({"a": 2})), "{id}, {age}");
+            }
+        }
+    }
+}
+
+/// The same for a crafted item inside a bundle.
+#[test]
+fn a_bundle_predicate_finds_a_crafted_items_data() {
+    let find = |inside: &serde_json::Value, a: i32| {
+        let mut bundle = crate::items::ItemStack::new("minecraft:bundle", 1);
+        let contents = crate::item_data::item_json_to_tag(&json!([inside]));
+        let id = "minecraft:bundle_contents";
+        bundle.data_mut().set_loot_component(id, &Some(contents));
+        let want = json!({"components": {"minecraft:custom_data": {"a": a}}});
+        let want = json!({"predicates": {id: {"items": {"contains": [want]}}}});
+        item(&want, &ItemView::of(&bundle, None), &Flat)
+    };
+    let stick = json!({"id": "minecraft:stick", "count": 1,
+        "components": {"minecraft:custom_data": {"a": 1}}});
+    assert!(find(&stick, 1));
+    assert!(!find(&stick, 2));
+}

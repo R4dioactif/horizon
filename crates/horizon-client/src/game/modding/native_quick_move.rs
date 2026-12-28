@@ -298,8 +298,6 @@ impl Game<'_> {
         let at_block = [pos.0, pos.1, pos.2];
         self.api_menu_quick_move_v2(at_block, &mut taken, size, slot, &mut stack, &mut handled);
         if !handled {
-            // What the first hook moved without taking the click is undone before the next is asked.
-            taken.items.clone_from(&items);
             self.api_menu_quick_move(at_block, &mut taken, size, slot, &mut stack, &mut handled);
         }
         settle(

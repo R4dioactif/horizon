@@ -1,6 +1,7 @@
 #![cfg(test)]
 //! `BlockEntityPart::menu_quick_move_v2`: a mod that takes a whole shift-clicked stack empties its
-//! slot, for a guest and for the world's owner, and no click makes or loses an item.
+//! slot, for a guest and for the world's owner, and no click makes or loses an item, whatever a
+//! mod moved before it let the click pass or a listener refused.
 use crate::game::Game;
 use horizon_client::{
     containers::{BlockEntity, ModBlockEntity, ModBlockEntityFields},
@@ -9,7 +10,8 @@ use horizon_client::{
 };
 use horizon_protocol::packets::play;
 use mod_api::{
-    BlockEntityPart, BlockPart, Flow, Hooks, MenuQuickMoveEvent, MenuQuickMoveV2Event, ModEntry,
+    BlockEntityPart, BlockPart, Flow, Hand, Hooks, HostTransaction, ItemPlace, ItemResource,
+    MenuPart, MenuQuickMoveEvent, MenuQuickMoveV2Event, MenuSlotPlace, MenuSlotWrite, ModEntry,
     Registrar, RegistrationContext, ServerHost,
 };
 use std::sync::Arc;
@@ -18,8 +20,74 @@ const BLOCK: &str = "quick_probe:bin";
 const MENU: &str = "minecraft:generic_9x1";
 const POS: (i32, i32, i32) = (3, 64, 4);
 
+/// The guest whose backpack, a shulker box in hand, stands open: another container to move to.
+const NEIGHBOUR: u32 = 13;
+fn backpack(slot: usize) -> ItemPlace {
+    ItemPlace::Nested {
+        parent: Box::new(ItemPlace::PlayerHand {
+            player: u128::from(NEIGHBOUR),
+            hand: Hand::Main,
+        }),
+        slot,
+    }
+}
+
+/// Moves `stack` whole into the backpack, in a transaction that ends well as far as it can see.
+fn to_backpack(host: &mut dyn ServerHost, stack: mod_api::ItemStack) {
+    let moved: Result<u32, ()> = host.transaction(|host, tx| {
+        Ok(backpack(0).insert(host, tx, &ItemResource::of(&stack), stack.count()))
+    });
+    assert_eq!(moved, Ok(stack.count()));
+}
+
+/// Refuses the commit of a diamond put in the open backpack.
+struct NoDiamonds;
+#[mod_api::horizon_part]
+impl MenuPart for NoDiamonds {
+    fn menu_slot_changed(
+        &self,
+        host: &dyn mod_api::Host,
+        event: &mut mod_api::MenuSlotChangedEvent<'_>,
+    ) {
+        let stack = event.context.slot(mod_api::MenuContainer::Main, 0);
+        if stack.is_some_and(|stack| stack.item().id(host).as_str() == "minecraft:diamond") {
+            event.writes.push(MenuSlotWrite::new(99, None));
+        }
+    }
+}
+
+/// Asked before `Bin`: changes everything it can, then lets the click be.
+struct Meddler;
+#[mod_api::horizon_part]
+impl BlockPart for Meddler {}
+#[mod_api::horizon_part]
+impl BlockEntityPart for Meddler {
+    fn menu_quick_move_v2(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut MenuQuickMoveV2Event<'_>,
+    ) -> Flow {
+        let stack = event.stack.take().unwrap();
+        to_backpack(host, stack.clone());
+        event.entity.items[7] = Some(stack);
+        event.entity.data.push(1);
+        event
+            .entity
+            .nbt
+            .insert("meddled".into(), mod_api::Tag::Int(1));
+        event.slot = 0;
+        Flow::Continue
+    }
+}
+
+fn assert_as_it_came(entity: &mod_api::ModBlockEntityView<'_>) {
+    assert_eq!(entity.items[7], None);
+    assert!(entity.data.is_empty() && entity.nbt.is_empty());
+}
+
 /// Iron goes whole to the block's last slot, or from another block slot to the sixth; 32 clay is
-/// taken; dirt is moved but the click not taken, so the older hook takes all but one of it.
+/// taken; dirt is moved but the click not taken, so the older hook takes all but one of it;
+/// diamonds go to the backpack, whose listener refuses them.
 struct Bin;
 #[mod_api::horizon_part]
 impl BlockPart for Bin {}
@@ -40,6 +108,7 @@ impl BlockEntityPart for Bin {
         host: &mut dyn ServerHost,
         event: &mut MenuQuickMoveV2Event<'_>,
     ) -> Flow {
+        assert_as_it_came(&event.entity);
         let held = event.stack.as_ref().unwrap();
         match held.item().id(host).as_str() {
             "minecraft:iron_ingot" => {
@@ -57,6 +126,11 @@ impl BlockEntityPart for Bin {
                 *event.stack = split.remainder;
                 Flow::Cancel
             }
+            "minecraft:diamond" => {
+                to_backpack(host, event.stack.take().unwrap());
+                event.entity.data.push(2);
+                Flow::Cancel
+            }
             "minecraft:dirt" => {
                 event.entity.items[1] = event.stack.take();
                 Flow::Continue
@@ -69,6 +143,7 @@ impl BlockEntityPart for Bin {
         host: &mut dyn ServerHost,
         event: &mut MenuQuickMoveEvent<'_>,
     ) -> Flow {
+        assert_as_it_came(&event.entity);
         match event.stack.item().id(host).as_str() {
             "minecraft:dirt" => {
                 let split = event.stack.clone().split(event.stack.count() - 1);
@@ -77,7 +152,7 @@ impl BlockEntityPart for Bin {
                 event.stack.set_count(1).unwrap();
                 Flow::Cancel
             }
-            "minecraft:gold_ingot" => Flow::Continue,
+            "minecraft:gold_ingot" | "minecraft:diamond" => Flow::Continue,
             taken => panic!("{taken} was taken before"),
         }
     }
@@ -102,8 +177,33 @@ impl Hooks for Probe {
             },
         );
         let kind = r.block_entity_type("bin").blocks(&[BLOCK]).build();
+        r.block_entity_part(&kind, Meddler).unwrap();
         r.block_entity_part(&kind, Bin).unwrap();
+        let shulker_box = r.item_key("minecraft:shulker_box");
+        r.item_container(&shulker_box, |_: &dyn mod_api::Host| Some(27));
+        r.menu_part("minecraft:generic_9x3", NoDiamonds);
     }
+}
+
+/// Opens the neighbour's backpack, the first slot of the menu backed by the box's.
+fn open_backpack(game: &mut Game<'_>) {
+    let hub = &mut game.lan.as_mut().unwrap().hub;
+    hub.update_guest(NEIGHBOUR, |guest| {
+        guest.selected = 0;
+        guest.inventory[0] = Some(ItemStack::new("minecraft:shulker_box", 1));
+    })
+    .unwrap();
+    let uuid = u128::from(NEIGHBOUR);
+    let host: &mut dyn ServerHost = game;
+    let title = mod_api::Text::literal("pack");
+    let window = host
+        .open_menu(uuid, 3, title, Vec::new(), mod_api::MenuReplace::CloseFirst)
+        .unwrap()
+        .unwrap();
+    let player = host.player(uuid).unwrap();
+    let hand = Hand::Main;
+    let places = vec![MenuSlotPlace::HeldItem { hand, slot: 0 }];
+    player.back_mod_menu_slots(host, window, places).unwrap();
 }
 
 type Slots = Vec<Option<ItemStack>>;
@@ -238,7 +338,7 @@ fn a_shift_click_a_mod_takes_whole_empties_the_slot() {
 
         // (where, item, count, the block's filled slots after, the inventory's)
         type Left = &'static [(usize, u32)];
-        let cases: [(From, &str, u32, Left, Left); 6] = [
+        let cases: [(From, &str, u32, Left, Left); 7] = [
             (From::Inventory(0), "iron_ingot", 64, &[(8, 64)], &[]),
             (From::Inventory(20), "iron_ingot", 1, &[(8, 1)], &[]),
             (From::Block(3), "iron_ingot", 7, &[(5, 7)], &[]),
@@ -247,10 +347,13 @@ fn a_shift_click_a_mod_takes_whole_empties_the_slot() {
             (From::Inventory(5), "dirt", 10, &[(2, 9)], &[(5, 1)]),
             // Neither takes it: the game's own routing.
             (From::Inventory(6), "gold_ingot", 5, &[(0, 5)], &[]),
+            // Taken, but the other container's listener refuses it: as if neither took it.
+            (From::Inventory(7), "diamond", 3, &[(0, 3)], &[]),
         ];
+        open_backpack(game);
         for guest in [Some(12), None] {
             for (from, item, count, in_block, in_inventory) in cases {
-                if guest.is_none() && item == "gold_ingot" {
+                if guest.is_none() && matches!(item, "gold_ingot" | "diamond") {
                     continue; // The screen, not this click, routes the owner's.
                 }
                 let id = format!("minecraft:{item}");
@@ -263,6 +366,8 @@ fn a_shift_click_a_mod_takes_whole_empties_the_slot() {
                     (named(in_block), named(in_inventory)),
                     "{count} {item} at {from:?}, guest {guest:?}: (block, inventory)"
                 );
+                let host: &mut dyn ServerHost = game;
+                assert_eq!(backpack(0).amount(host), 0, "{item} left in the backpack");
             }
         }
     });

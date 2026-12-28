@@ -991,7 +991,9 @@ impl super::Game<'_> {
         }
     }
     /// `menu_quick_move_v2`: like [`Self::api_menu_quick_move`], but a mod may leave nothing of
-    /// `stack`, whose count is then 0. A click no mod took leaves `stack` as it was.
+    /// `stack`, whose count is then 0. The ask is one transaction: a click no mod took, or whose
+    /// changes can't all stand, leaves `entity`, `stack` and what the mods moved elsewhere as
+    /// they were.
     pub(in crate::game) fn api_menu_quick_move_v2(
         &mut self,
         pos: [i32; 3],
@@ -1008,30 +1010,61 @@ impl super::Game<'_> {
             return;
         };
         let revision = api.revision();
-        let mut held = Some(original.clone());
-        let mut taken = false;
-        self.native_menu_quick_move_v2(pos, &mut api, container_slots, slot, &mut held, &mut taken);
-        let left = if !taken || held.as_ref() == Some(&original) {
-            Ok(None)
-        } else {
-            held.try_into_engine(self.items())
-                .map(Some)
-                .map_err(|_| BlockEntitySnapshotError::InvalidStack)
-        };
-        if let Ok(left) = finish_block_entity_writeback(
-            entity,
-            &api,
-            revision,
-            self.items(),
-            "menu_quick_move_v2",
-            left,
-        ) {
-            match left {
-                Some(Some(left)) => *stack = left,
-                Some(None) => stack.count = 0,
-                None => {}
+        let fields = (**entity).clone();
+        let queued = entity.take_client_update_fields();
+        if let Some(queued) = &queued {
+            entity.set_client_update_fields(queued.clone());
+        }
+        let mut written = false;
+        let left = self.commit_or_undo(|game| {
+            let mut held = Some(original.clone());
+            let mut taken = false;
+            game.native_menu_quick_move_v2(
+                pos,
+                &mut api,
+                container_slots,
+                slot,
+                &mut held,
+                &mut taken,
+            );
+            if !taken {
+                return None;
             }
-            *handled = taken;
+            let left = if held.as_ref() == Some(&original) {
+                Ok(Some(stack.clone()))
+            } else {
+                held.try_into_engine(game.items())
+                    .map_err(|_| BlockEntitySnapshotError::InvalidStack)
+            };
+            let left = finish_block_entity_writeback(
+                entity,
+                &api,
+                revision,
+                game.items(),
+                "menu_quick_move_v2",
+                left,
+            );
+            written = left.is_ok();
+            left.ok()
+        });
+        match left {
+            Some(left) => {
+                match left {
+                    Some(left) => *stack = left,
+                    None => stack.count = 0,
+                }
+                *handled = true;
+            }
+            // The commit was refused after the block entity took the mod's changes.
+            None if written => {
+                let changes = entity.revision().changes().saturating_add(1);
+                entity.apply_snapshot(fields, changes);
+                drop(entity.take_client_update_fields());
+                if let Some(queued) = queued {
+                    entity.set_client_update_fields(queued);
+                }
+            }
+            None => {}
         }
     }
     pub(in crate::game) fn api_menu_quick_move(

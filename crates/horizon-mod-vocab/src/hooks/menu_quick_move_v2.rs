@@ -9,10 +9,18 @@ pub trait Hooks {
     /// return `Flow::Cancel`: the slot then holds what is left in `stack`,
     /// nothing for `None` (whatever you wrote to that slot of
     /// `entity.items`), the game's routing is skipped, and the player's
-    /// client gets the menu again. With `Flow::Continue` `entity.items` goes
-    /// back to what it held, the slot keeps its stack, and `menu_quick_move`
-    /// is asked next, then the game moves the stack as for any container. A
-    /// click taken here never reaches `menu_quick_move`.
+    /// client gets the menu again.
+    ///
+    /// With `Flow::Continue` the slot keeps its stack, `entity` and `stack` go
+    /// back to what they held, and so does what you moved in a transaction
+    /// (`host.transaction`): the next Part, then `menu_quick_move`, then the
+    /// game's own routing find the click as it came. A click taken here never
+    /// reaches `menu_quick_move`.
+    ///
+    /// The call runs in a transaction the game opened, and the ones you open
+    /// are nested in it. If it can't commit (a `menu_slot_changed` listener's
+    /// write is refused) everything goes back and the click counts as not
+    /// taken, so a stack put in another block is never lost or doubled.
     ///
     /// `slot`, `container_slots`, when it is asked, and the player and
     /// `entity` during the call are as for `menu_quick_move`.
@@ -20,6 +28,7 @@ pub trait Hooks {
         side = "server",
         contract = "cancel",
         out = "handled",
+        undo_declined = true,
         scope = "block_entity",
         key = "entity",
         version = 2,

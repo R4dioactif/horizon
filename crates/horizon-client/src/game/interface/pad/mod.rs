@@ -490,6 +490,24 @@ impl Game<'_> {
 
     /// Once per loop iteration: read the pads and act on button changes.
     pub(super) fn poll_pads(&mut self, event_loop: &dyn EventLoopCtl) {
+        // A nested macOS run loop can deliver another idle callback in the
+        // middle of a poll. Only the outer poll may consume this frame's taps.
+        #[cfg(target_os = "macos")]
+        {
+            thread_local! {
+                static POLLING: std::cell::RefCell<()> = const { std::cell::RefCell::new(()) };
+            }
+            POLLING.with(|polling| {
+                if let Ok(_guard) = polling.try_borrow_mut() {
+                    self.poll_pads_once(event_loop);
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.poll_pads_once(event_loop);
+    }
+
+    fn poll_pads_once(&mut self, event_loop: &dyn EventLoopCtl) {
         self.pad.virtual_input = self.pad.injected != PadState::default();
         // Before anything below lets go of the old pad's buttons as its own releases.
         self.pad_source_lost(event_loop);
@@ -501,7 +519,12 @@ impl Game<'_> {
         // A registered input source drives in the pad modules' place: they read no pad and act on
         // nothing, as when controllers are off, so a pad's events can't disagree with what the
         // source answers.
-        if !self.settings.controller.enabled || self.input_source.is_some() {
+        // Touch is not a controller: play touch (part 11a) keeps this path
+        // alive while it is the active input, even with controllers off.
+        if self.input_source.is_some()
+            || (!self.settings.controller.enabled && !self.touch_play_active())
+        {
+            let _ = self.touch_poll_state();
             self.pad_output_off();
             self.pad_cancel_inputs(event_loop);
             // The radial menu closed with the pad: its overlay fades out, as for a cancel.
@@ -523,6 +546,8 @@ impl Game<'_> {
             // go of the run's A held in a menu. A held button lets go as the run starts and is
             // held again after it.
             _ if self.scripted_run() => None,
+            // Controllers off and touch in charge: no pad is read.
+            _ if !self.settings.controller.enabled => None,
             Some(state) => Some(state),
             None => Some(self.pad.read_with_platform()),
         };
@@ -564,7 +589,15 @@ impl Game<'_> {
         }
         self.ui.options.pad_glyphs = Glyphs::of(&self.settings.controller, self.pad.style);
         self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
-        let mut state = hardware.merge(&self.pad.injected);
+        // Last device wins: a pad press or stick move puts touch away.
+        if physical_press
+            || gamepad::radial(hardware.left, self.settings.controller.move_deadzone) != [0.0; 2]
+            || gamepad::radial(hardware.right, self.settings.controller.look_deadzone) != [0.0; 2]
+        {
+            self.touch_yield();
+        }
+        let touch_state = self.touch_poll_state();
+        let mut state = hardware.merge(&self.pad.injected).merge(&touch_state);
         for button in std::mem::take(&mut self.pad.taps) {
             self.pad.injected.set(button, false);
         }
@@ -807,8 +840,9 @@ impl Game<'_> {
             self.pad.actions[button as usize].clear();
             return Ok(());
         }
-        if down && playing && !self.captured && self.focused {
-            // Like a click into the window: take the pointer.
+        if down && playing && !self.captured && self.focused && !self.touch_play_active() {
+            // Like a click into the window: take the pointer. A finger
+            // takes nothing: there is no pointer to grab.
             self.capture(true);
         }
         if !playing {
@@ -854,6 +888,18 @@ impl Game<'_> {
     /// A bound action: a vanilla mapping acts as its default key or mouse
     /// button, like a rebound keyboard key.
     pub(super) fn pad_action(&mut self, action: &str, down: bool) -> Result<()> {
+        self.pad_action_from(action, down, Source::Pad)
+    }
+
+    /// `pad_action` for another device firing the same labeled action
+    /// (touch): the hold is recorded under that device's source, so one
+    /// device letting go does not end what the other still holds.
+    pub(super) fn pad_action_from(
+        &mut self,
+        action: &str,
+        down: bool,
+        source: Source,
+    ) -> Result<()> {
         let Some(route) = gamepad::route(action) else {
             log::warn!("Horizon: controller action {action} has no handler");
             return Ok(());
@@ -874,7 +920,9 @@ impl Game<'_> {
                 Ok(())
             }
             Route::Sneak
-                if self.settings.controller.toggle_sneak && !self.settings.toggle_crouch =>
+                if source == Source::Pad
+                    && self.settings.controller.toggle_sneak
+                    && !self.settings.toggle_crouch =>
             {
                 // A stick click flips sneaking instead of holding it, as
                 // vanilla's toggle crouch does: a screen opening releases it
@@ -888,18 +936,17 @@ impl Game<'_> {
                 self.sync_toggle(SNEAK);
                 if !was && self.keys.held(Action::Sneak) {
                     // The pad's latch: a keyboard handoff leaves it.
-                    self.keys.press(KeyCode::ShiftLeft, Source::Pad);
+                    self.keys.press(KeyCode::ShiftLeft, source);
                     self.keys.release(&KeyCode::ShiftLeft, Source::Keyboard);
                 }
                 self.key_pressed(KeyCode::ShiftLeft, KeyCode::ShiftLeft)
             }
-            Route::Sneak => self.mapped_key(
-                KeyCode::ShiftLeft,
-                down,
-                false,
-                KeyCode::ShiftLeft,
-                Source::Pad,
-            ),
+            Route::Sneak if source == Source::Touch => {
+                self.touch_mapped_key(KeyCode::ShiftLeft, down)
+            }
+            Route::Sneak => {
+                self.mapped_key(KeyCode::ShiftLeft, down, false, KeyCode::ShiftLeft, source)
+            }
             Route::Screenshot => {
                 if down {
                     self.screenshot_action();
@@ -926,30 +973,42 @@ impl Game<'_> {
                 Ok(())
             }
             Route::Held => Ok(()),
+            Route::Mouse(button) if source == Source::Touch => {
+                self.touch_mouse_mapping(button, down, true)
+            }
             Route::Mouse(button) => {
                 let playing = self.title.is_none() && self.screen == Screen::Playing;
                 // What the window path tells mods and the click counters. Pick block isn't one
                 // they count.
                 if playing
                     && matches!(button, MouseButton::Left | MouseButton::Right)
-                    && (down || !self.mouse_mapping_held_elsewhere(button, Source::Pad))
+                    && (down || !self.mouse_mapping_held_elsewhere(button, source))
                 {
                     self.extras_mouse(button, down);
                 }
                 if !down || playing {
-                    self.mouse_mapping(button, down, Source::Pad)?;
+                    self.mouse_mapping(button, down, source)?;
                 }
                 Ok(())
             }
             Route::Key(KeyCode::KeyQ) => {
                 self.pad.drop_stack = false;
-                self.pad.held_drop = down.then(|| {
-                    let delay = self.settings.controller.repeat_delay;
-                    gamepad::HeldDrop::new(Instant::now(), Duration::from_secs_f32(delay))
-                });
-                self.mapped_key(KeyCode::KeyQ, down, false, KeyCode::KeyQ, Source::Pad)
+                // The held-drop repeat is the pad's: it re-presses as
+                // Source::Pad, which a touch release cannot end.
+                if source == Source::Pad {
+                    self.pad.held_drop = down.then(|| {
+                        let delay = self.settings.controller.repeat_delay;
+                        gamepad::HeldDrop::new(Instant::now(), Duration::from_secs_f32(delay))
+                    });
+                }
+                if source == Source::Touch {
+                    self.touch_mapped_key(KeyCode::KeyQ, down)
+                } else {
+                    self.mapped_key(KeyCode::KeyQ, down, false, KeyCode::KeyQ, source)
+                }
             }
-            Route::Key(key) => self.mapped_key(key, down, false, key, Source::Pad),
+            Route::Key(key) if source == Source::Touch => self.touch_mapped_key(key, down),
+            Route::Key(key) => self.mapped_key(key, down, false, key, source),
         }
     }
 
@@ -1031,7 +1090,9 @@ impl Game<'_> {
         if let Some(axes) = self.touch_axes() {
             return Some(axes);
         }
-        if !self.settings.controller.enabled {
+        // Android play touch merges its axes into `pad.state` (part 11a), so
+        // they read here even with controllers off.
+        if !self.settings.controller.enabled && !self.touch_play_active() {
             return None;
         }
         Some(self.pad.state.left)

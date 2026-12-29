@@ -1708,8 +1708,11 @@ pub fn carry(
                 && name.ends_with(".json")
             {
                 // A global loot modifier's `conditions` list is one `condition` in 26.3's
-                // NeoForge, and the game refuses a file with the list.
-                if let Ok(mut modifier) = serde_json::from_slice::<Value>(&bytes) {
+                // NeoForge, and the game refuses a file with the list. A mod's own type stays
+                // as it was.
+                if let Ok(mut modifier) = serde_json::from_slice::<Value>(&bytes)
+                    && modifier["type"] == "neoforge:add_table"
+                {
                     let before = modifier.clone();
                     upgrade_loot(&mut modifier);
                     renamed_ids(&mut modifier);
@@ -5044,9 +5047,13 @@ mod tests {
         let two = br#"{"type": "neoforge:add_table", "table": "example:seeds", "conditions": [
             {"condition": "neoforge:loot_table_id", "loot_table_id": "minecraft:blocks/short_grass"},
             {"condition": "minecraft:random_chance", "chance": 0.5}]}"#;
-        let files: [(&str, &[u8]); 2] = [
+        // A mod's own type is read by its own code: it stays as it was.
+        let custom = br#"{"type": "example:swap", "conditions": [
+            {"condition": "minecraft:random_chance", "chance": 0.5}]}"#;
+        let files: [(&str, &[u8]); 3] = [
             ("data/example/loot_modifiers/one.json", one),
             ("data/example/loot_modifiers/two.json", two),
+            ("data/example/loot_modifiers/custom.json", custom),
         ];
         write_jar(&jar, &files);
         let info = crate::jar::JarInfo {
@@ -5074,6 +5081,10 @@ mod tests {
             read("two.json"),
             json!({"type": "neoforge:add_table", "table": "example:seeds",
                 "condition": {"type": "minecraft:all_of", "terms": [grass, chance]}})
+        );
+        assert_eq!(
+            read("custom.json"),
+            serde_json::from_slice::<Value>(custom).unwrap()
         );
         assert_eq!(report.loot_modifiers_upgraded, 2);
         fs::remove_dir_all(&dir).unwrap();

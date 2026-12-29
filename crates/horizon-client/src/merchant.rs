@@ -605,7 +605,7 @@ fn cost<R: RandomSource>(items: &Items, v: &Value, additional: i32, random: &mut
     // reads the stack's own limit.
     if let Some(components) = v.get("components") {
         let (damage, extra) = crate::item_data::decode_components(Some(
-            &crate::item_data::item_json_to_tag(components),
+            &crate::item_data::components_json_to_tag(components),
         ));
         stack.damage = damage;
         stack.extra = extra;

@@ -232,11 +232,22 @@ fn a_result_is_the_item_an_ingredient_asks_for() {
         let mut other = components.clone();
         other[key]["nested"]["half"] = json!(0.25);
         assert!(!ask(&other).test_in(&context, &made.create()), "{key}");
+        // The same data as SNBT text.
+        let text = json!({key: "{text:x,byte:1b,short:300s,int:70000,long:5000000000L,float:0.0078125f,double:0.1d,flag:1b,list:[1b,2b],nested:{half:0.5f}}"});
+        let written = crate::crafting::Template::parse(
+            &json!({"id": "minecraft:stick", "count": 1, "components": text}),
+        )
+        .unwrap();
+        assert!(
+            ask(&components).test_in(&context, &written.create()),
+            "{key}, as text"
+        );
     }
     // A number a codec reads keeps the type the codec writes, also beside raw data further in.
-    let tag =
-        crate::crafting::json_tag(&json!({"minecraft:max_stack_size": 16, "minecraft:bees": [
-        {"entity_data": {"id": "minecraft:bee", "Age": 1}, "min_ticks_in_hive": 5}]}));
+    let tag = crate::item_data::components_json_to_tag(
+        &json!({"minecraft:max_stack_size": 16, "minecraft:bees": [
+        {"entity_data": {"id": "minecraft:bee", "Age": 1}, "min_ticks_in_hive": 5}]}),
+    );
     let bee = Tag::compound([
         (
             "entity_data",

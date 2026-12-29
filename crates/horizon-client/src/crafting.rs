@@ -100,7 +100,9 @@ pub(crate) fn template_count(v: &Value) -> Option<u32> {
 }
 impl Template {
     pub(crate) fn parse(v: &Value) -> Option<Self> {
-        let components = v.get("components").map(json_tag);
+        let components = v
+            .get("components")
+            .map(crate::item_data::components_json_to_tag);
         let (damage, extra) = crate::item_data::decode_components(components.as_ref());
         Some(Self {
             item: horizon_world::loot::recipe_result_id(v).map(Arc::from),

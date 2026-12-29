@@ -3690,3 +3690,49 @@ fn a_bundle_predicate_finds_a_crafted_items_data() {
     assert!(find(&stick, 1));
     assert!(!find(&stick, 2));
 }
+
+/// Items are counted by whether either reading of the numbers fits each, not by one reading for all.
+#[test]
+fn a_bundle_predicate_counts_items_of_any_age() {
+    use horizon_core::nbt::Tag;
+
+    let data = json!({"a": 1});
+    let id = "minecraft:bundle_contents";
+    let old = crate::scoreboard::json_to_tag(&data);
+    let new = horizon_core::json_nbt::json_to_tag(&data).unwrap();
+    assert_ne!(old, new);
+    let holds = |inside: &[&Tag], test: &serde_json::Value, count: i32| {
+        let sticks = inside.iter().map(|data| {
+            let components = Tag::compound([("minecraft:custom_data", (*data).clone())]);
+            Tag::compound([
+                ("id", Tag::String("minecraft:stick".into())),
+                ("count", Tag::Int(1)),
+                ("components", components),
+            ])
+        });
+        let mut bundle = crate::items::ItemStack::new("minecraft:bundle", 1);
+        let contents = Tag::List(sticks.collect());
+        bundle.data_mut().set_loot_component(id, &Some(contents));
+        let want = json!({"items": {"count": [{"test": test, "count": count}]}});
+        item(
+            &json!({"predicates": {id: want}}),
+            &ItemView::of(&bundle, None),
+            &Flat,
+        )
+    };
+    for matcher in ["components", "predicates"] {
+        let test = json!({matcher: {"minecraft:custom_data": data}});
+        for inside in [vec![], vec![&old], vec![&new], vec![&old, &new, &new]] {
+            for count in 0..5 {
+                assert_eq!(
+                    holds(&inside, &test, count),
+                    count as usize == inside.len(),
+                    "{matcher}, {inside:?}, {count}"
+                );
+            }
+        }
+    }
+    // Text is read one way.
+    let test = json!({"predicates": {"minecraft:custom_data": "{a:1}"}});
+    assert!(holds(&[&old, &new], &test, 1));
+}

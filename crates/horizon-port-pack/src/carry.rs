@@ -2390,7 +2390,7 @@ fn own_components(v: &Value, owned: &[&str]) -> bool {
 /// Whether one of a recipe's results is a liquid, as NeoForge's `FluidStack` writes one: `{"id", "amount"}`,
 /// where an item stack has a `count`.
 pub(crate) fn makes_liquid(result: &Value) -> bool {
-    result["amount"].is_number() && result.get("count").is_none()
+    result["id"].is_string() && result["amount"].is_number() && result.get("count").is_none()
 }
 
 /// The recipe without the liquids it makes.
@@ -4318,6 +4318,8 @@ mod tests {
         // The same id as a liquid and as an item the mod didn't declare.
         let bucket =
             recipe(r#"[{"amount": 250, "id": "example:gas"}, {"count": 1, "id": "example:gas"}]"#);
+        // An item's name with an amount is an item still: a liquid has an `id`.
+        let item = recipe(r#"[{"amount": 1, "item": "example:ghost"}]"#);
         // A type of the mod's own with a time: a machine only makes items, so the recipe stays one.
         let boil = r#"{"type": "example:boiling", "ingredient": {"item": "example:dust"}, "time": 100, "result": {"amount": 250, "id": "example:gas"}}"#;
         let model: &[u8] = br#"{"parent": "minecraft:item/generated"}"#;
@@ -4330,6 +4332,7 @@ mod tests {
                 ("data/example/recipe/gas.json", gas.as_bytes()),
                 ("data/example/recipe/both.json", both.as_bytes()),
                 ("data/example/recipe/ghost.json", ghost.as_bytes()),
+                ("data/example/recipe/item.json", item.as_bytes()),
             ],
         );
         let out = dir.join("out");
@@ -4339,7 +4342,7 @@ mod tests {
         assert!(out.join("carry/data/example/recipe/boil.json").exists());
         assert_eq!(
             report.recipes_unregistered,
-            ["bucket", "ghost"].map(|name| format!("data/example/recipe/{name}.json"))
+            ["bucket", "ghost", "item"].map(|name| format!("data/example/recipe/{name}.json"))
         );
         assert!(out.join("carry/data/example/recipe/gas.json").exists());
         assert!(out.join("carry/data/example/recipe/both.json").exists());

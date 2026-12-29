@@ -4840,7 +4840,7 @@ mod tests {
             ("assets/example/models/item/dust.json", model),
             ("data/example/recipes/dust.json", own.as_bytes()),
             ("data/minecraft/recipes/dust.json", other.as_bytes()),
-            ("data/minecraft/recipes/Dust.json", other.as_bytes()),
+            ("data/minecraft/recipes/BadName.json", other.as_bytes()),
             ("data/minecraft/recipes/ghost.json", ghost.as_bytes()),
             ("data/minecraft/recipes/marked.json", marked.as_bytes()),
             (
@@ -4862,12 +4862,12 @@ mod tests {
         for file in ["marked.json", "commented.json"] {
             assert_eq!(read(file)["group"], "other", "{file}");
         }
-        assert!(!carried.join("Dust.json").exists());
+        assert!(!carried.join("BadName.json").exists());
         assert_eq!(
             report.unreadable.keys().collect::<Vec<_>>(),
-            ["data/minecraft/recipe/Dust.json"]
+            ["data/minecraft/recipe/BadName.json"]
         );
-        for file in ["Dust.json", "dust.json"] {
+        for file in ["BadName.json", "dust.json"] {
             let file = format!("data/minecraft/recipe/{file}");
             assert!(out.join("outside").join(&file).exists(), "{file}");
             assert!(report.outside.contains(&file), "{file}");

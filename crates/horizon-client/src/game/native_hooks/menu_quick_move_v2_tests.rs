@@ -10,11 +10,11 @@ use horizon_client::{
 };
 use horizon_protocol::packets::play;
 use mod_api::{
-    BlockEntityPart, BlockPart, Flow, Hand, Hooks, HostTransaction, ItemPlace, ItemResource,
-    MenuPart, MenuQuickMoveEvent, MenuQuickMoveV2Event, MenuSlotPlace, MenuSlotWrite, ModEntry,
-    Registrar, RegistrationContext, ServerHost,
+    BlockEntityPart, BlockPart, ENTITY_ITEMS, Flow, Hand, Hooks, HostTransaction, ItemPlace,
+    ItemResource, MenuPart, MenuQuickMoveEvent, MenuQuickMoveV2Event, MenuSlotPlace, MenuSlotWrite,
+    ModEntry, Registrar, RegistrationContext, ServerHost,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const BLOCK: &str = "quick_probe:bin";
 const MENU: &str = "minecraft:generic_9x1";
@@ -38,6 +38,52 @@ fn to_backpack(host: &mut dyn ServerHost, stack: mod_api::ItemStack) {
         Ok(backpack(0).insert(host, tx, &ItemResource::of(&stack), stack.count()))
     });
     assert_eq!(moved, Ok(stack.count()));
+}
+
+/// A minecart whose one slot only a mod's own handler knows, and the player who looks into it.
+const CART: u32 = 700;
+const WATCHER: u32 = 14;
+static LOAD: Mutex<Option<mod_api::ItemStack>> = Mutex::new(None);
+
+struct Load;
+impl mod_api::ResourceHandler<ItemResource> for Load {
+    fn size(&self, _: &mut dyn ServerHost) -> usize {
+        1
+    }
+    fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
+        LOAD.lock().unwrap().as_ref().map(ItemResource::of)
+    }
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        LOAD.lock().unwrap().as_ref().map_or(0, |load| load.count())
+    }
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> u32 {
+        64
+    }
+    fn insert(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &mod_api::Transaction,
+        _: usize,
+        resource: &ItemResource,
+        amount: u32,
+    ) -> u32 {
+        let mut load = LOAD.lock().unwrap();
+        assert!(load.is_none());
+        let mut stack = resource.as_stack().clone();
+        stack.set_count(amount).unwrap();
+        *load = Some(stack);
+        amount
+    }
+    fn extract(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &mod_api::Transaction,
+        _: usize,
+        _: &ItemResource,
+        _: u32,
+    ) -> u32 {
+        0
+    }
 }
 
 /// Refuses the commit of a diamond put in the open backpack.
@@ -87,7 +133,7 @@ fn assert_as_it_came(entity: &mod_api::ModBlockEntityView<'_>) {
 
 /// Iron goes whole to the block's last slot, or from another block slot to the sixth; 32 clay is
 /// taken; dirt is moved but the click not taken, so the older hook takes all but one of it;
-/// diamonds go to the backpack, whose listener refuses them.
+/// diamonds go to the backpack, whose listener refuses them; emeralds go whole into the cart.
 struct Bin;
 #[mod_api::horizon_part]
 impl BlockPart for Bin {}
@@ -129,6 +175,16 @@ impl BlockEntityPart for Bin {
             "minecraft:diamond" => {
                 to_backpack(host, event.stack.take().unwrap());
                 event.entity.data.push(2);
+                Flow::Cancel
+            }
+            "minecraft:emerald" => {
+                let stack = event.stack.take().unwrap();
+                let cart = host.entity(CART).unwrap();
+                let load = cart.capability(host, &ENTITY_ITEMS, ()).unwrap();
+                let moved: Result<u32, ()> = host.transaction(|host, tx| {
+                    Ok(load.insert(host, tx, 0, &ItemResource::of(&stack), stack.count()))
+                });
+                assert_eq!(moved, Ok(stack.count()));
                 Flow::Cancel
             }
             "minecraft:dirt" => {
@@ -182,6 +238,9 @@ impl Hooks for Probe {
         let shulker_box = r.item_key("minecraft:shulker_box");
         r.item_container(&shulker_box, |_: &dyn mod_api::Host| Some(27));
         r.menu_part("minecraft:generic_9x3", NoDiamonds);
+        r.entity_capability(&ENTITY_ITEMS, "minecraft:minecart", |_, _, ()| {
+            Some(Box::new(Load))
+        });
     }
 }
 
@@ -312,11 +371,11 @@ fn shift_click(
     (filled(&block(game)), filled(&after))
 }
 
-#[test]
-#[ignore = "daily"]
-fn a_shift_click_a_mod_takes_whole_empties_the_slot() {
+/// Runs `test` in a process of its own, with the block in the world and the backpack open.
+/// `name` is the test's.
+fn with_probe(name: &str, test: impl FnOnce(&mut Game<'_>)) {
     if crate::game::native_entity_refs::tests::run_fresh_cases(
-        "game::native_hooks::menu_quick_move_v2_tests::a_shift_click_a_mod_takes_whole_empties_the_slot",
+        &format!("game::native_hooks::menu_quick_move_v2_tests::{name}"),
         "HORIZON_MENU_QUICK_MOVE_CHILD",
         &["clicks"],
     ) {
@@ -335,7 +394,15 @@ fn a_shift_click_a_mod_takes_whole_empties_the_slot() {
         game.world.block_entities.set_mod_containers(containers);
         let state = game.pack.assets.registry.default_state(BLOCK).unwrap();
         game.world.set(POS.0, POS.1, POS.2, state).unwrap();
+        open_backpack(game);
+        test(game);
+    });
+}
 
+#[test]
+#[ignore = "daily"]
+fn a_shift_click_a_mod_takes_whole_empties_the_slot() {
+    with_probe("a_shift_click_a_mod_takes_whole_empties_the_slot", |game| {
         // (where, item, count, the block's filled slots after, the inventory's)
         type Left = &'static [(usize, u32)];
         let cases: [(From, &str, u32, Left, Left); 7] = [
@@ -350,7 +417,6 @@ fn a_shift_click_a_mod_takes_whole_empties_the_slot() {
             // Taken, but the other container's listener refuses it: as if neither took it.
             (From::Inventory(7), "diamond", 3, &[(0, 3)], &[]),
         ];
-        open_backpack(game);
         for guest in [Some(12), None] {
             for (from, item, count, in_block, in_inventory) in cases {
                 if guest.is_none() && matches!(item, "gold_ingot" | "diamond") {
@@ -369,6 +435,69 @@ fn a_shift_click_a_mod_takes_whole_empties_the_slot() {
                 let host: &mut dyn ServerHost = game;
                 assert_eq!(backpack(0).amount(host), 0, "{item} left in the backpack");
             }
+        }
+    });
+}
+
+/// Another player looks into a mod entity while a shift-click puts a stack there whole: it shows
+/// in their menu. A click that is undone asks for no look at it.
+#[test]
+#[ignore = "daily"]
+fn what_a_shift_click_puts_in_a_mod_entity_shows_to_who_looks_into_it() {
+    use crate::game::minecarts::{CartKind, Minecart};
+    use horizon_client::lan::menu::NativeMenuEvent;
+    let name = "what_a_shift_click_puts_in_a_mod_entity_shows_to_who_looks_into_it";
+    with_probe(name, |game| {
+        let at = horizon_core::geometry::Vec3::new(0.5, 63.0, 0.5);
+        game.carts.push(Minecart::new(CART, CartKind::Rideable, at));
+        let mut watcher = crate::game::native_item_places::tests::guest(WATCHER);
+        watcher.dimension = game.dim.id().into();
+        let uuid = watcher.uuid;
+        game.lan.as_mut().unwrap().hub.guests.push(watcher);
+        let host: &mut dyn ServerHost = game;
+        let title = mod_api::Text::literal("cart");
+        // Two rows: a menu a mod listens to, as to the backpack's three, is looked at anyway.
+        let window = host
+            .open_menu(uuid, 2, title, Vec::new(), mod_api::MenuReplace::CloseFirst)
+            .unwrap()
+            .unwrap();
+        let entity = host.entity(CART).unwrap();
+        let places = vec![MenuSlotPlace::EntityItems { entity, slot: 0 }];
+        let player = host.player(uuid).unwrap();
+        player.back_mod_menu_slots(host, window, places).unwrap();
+        game.run_native_menu_events();
+        let shown = |game: &Game<'_>| {
+            let guest = game.lan.as_ref().unwrap().hub.guest(WATCHER).unwrap();
+            guest.native_menu[0].as_ref().map_or(0, |stack| stack.count)
+        };
+        let looks = |game: &Game<'_>| {
+            let hub = &game.lan.as_ref().unwrap().hub;
+            (hub.native_menu_events.iter())
+                .filter(|event| {
+                    matches!(event, NativeMenuEvent::PlacesChanged { uuid: at, .. } if *at == uuid)
+                })
+                .count()
+        };
+
+        for guest in [Some(12), None] {
+            // A listener refuses the outermost commit.
+            if guest.is_some() {
+                let diamonds = ItemStack::new("minecraft:diamond", 3);
+                shift_click(game, guest, From::Inventory(7), &diamonds);
+                assert_eq!((looks(game), shown(game)), (0, 0), "refused");
+            }
+            let emeralds = ItemStack::new("minecraft:emerald", 5);
+            let after = shift_click(game, guest, From::Inventory(3), &emeralds);
+            assert_eq!(after, (Vec::new(), Vec::new()), "guest {guest:?}");
+            assert_eq!(looks(game), 1, "guest {guest:?}");
+            game.run_native_menu_events();
+            assert_eq!(shown(game), 5, "guest {guest:?}");
+
+            *LOAD.lock().unwrap() = None;
+            let host: &mut dyn ServerHost = game;
+            let _: Result<(), ()> = host.transaction(|_, _| Ok(()));
+            game.run_native_menu_events();
+            assert_eq!((looks(game), shown(game)), (0, 0));
         }
     });
 }

@@ -503,6 +503,9 @@ impl Game<'_> {
         // Listener writes must join the outer journal before it becomes irreversible.
         let commit = commit && (at != 0 || self.validate_menu_changes(seal.transaction()));
         self.close_storage_transaction(commit);
+        if commit && at == 0 {
+            self.notice_entity_menu_commit();
+        }
         commit
     }
     /// Runs `f` in a transaction that commits on `Some`. None when `f` gave it or the commit was

@@ -2387,14 +2387,22 @@ fn own_components(v: &Value, owned: &[&str]) -> bool {
     }
 }
 
-/// Whether `id` is a liquid this recipe makes, as NeoForge's `FluidStack` writes one: `{"id", "amount"}`,
+/// Whether one of a recipe's results is a liquid, as NeoForge's `FluidStack` writes one: `{"id", "amount"}`,
 /// where an item stack has a `count`.
-fn makes_liquid(recipe: &Value, id: &str) -> bool {
-    ["result", "output", "results", "outputs"]
-        .iter()
-        .filter_map(|key| recipe.get(*key))
-        .flat_map(|v| v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice))
-        .any(|v| v["id"] == id && v["amount"].is_number() && v.get("count").is_none())
+pub(crate) fn makes_liquid(result: &Value) -> bool {
+    result["amount"].is_number() && result.get("count").is_none()
+}
+
+/// The recipe without the liquids it makes.
+fn without_liquids(mut recipe: Value) -> Value {
+    for key in ["result", "output", "results", "outputs"] {
+        match recipe.get_mut(key) {
+            Some(Value::Array(list)) => list.retain(|result| !makes_liquid(result)),
+            Some(one) if makes_liquid(one) => *one = Value::Null,
+            _ => {}
+        }
+    }
+    recipe
 }
 
 /// Moves the recipes making or taking an undeclared item of the mod's own namespaces, or naming
@@ -2468,11 +2476,12 @@ fn unregistered_files(
                 else {
                     continue;
                 };
+                let solid;
                 let mut items = Vec::new();
                 let mut tables = Vec::new();
                 if kind == "recipe" {
-                    items = recipe_results(&file);
-                    items.retain(|item| !makes_liquid(&file, item));
+                    solid = without_liquids(file.clone());
+                    items = recipe_results(&solid);
                     items.extend(recipe_ingredients(&file));
                 } else {
                     loot_names(&file, &mut items, &mut tables);
@@ -4306,11 +4315,18 @@ mod tests {
         let gas = recipe(r#"[{"amount": 250, "id": "example:gas"}]"#);
         let both = recipe(r#"[{"amount": 250, "id": "example:gas"}, {"id": "example:dust"}]"#);
         let ghost = recipe(r#"[{"amount": 250, "id": "example:gas"}, {"id": "example:ghost"}]"#);
+        // The same id as a liquid and as an item the mod didn't declare.
+        let bucket =
+            recipe(r#"[{"amount": 250, "id": "example:gas"}, {"count": 1, "id": "example:gas"}]"#);
+        // A type of the mod's own with a time: a machine only makes items, so the recipe stays one.
+        let boil = r#"{"type": "example:boiling", "ingredient": {"item": "example:dust"}, "time": 100, "result": {"amount": 250, "id": "example:gas"}}"#;
         let model: &[u8] = br#"{"parent": "minecraft:item/generated"}"#;
         write_jar(
             &jar,
             &[
                 ("assets/example/models/item/dust.json", model),
+                ("data/example/recipe/boil.json", boil.as_bytes()),
+                ("data/example/recipe/bucket.json", bucket.as_bytes()),
                 ("data/example/recipe/gas.json", gas.as_bytes()),
                 ("data/example/recipe/both.json", both.as_bytes()),
                 ("data/example/recipe/ghost.json", ghost.as_bytes()),
@@ -4318,8 +4334,13 @@ mod tests {
         );
         let out = dir.join("out");
         let report = carry_alone(&jar, &out).unwrap();
-        let ghost = "data/example/recipe/ghost.json";
-        assert_eq!(report.recipes_unregistered, [ghost]);
+        assert_eq!((report.machines, report.machine_recipes), (0, 0));
+        assert!(report.recipes_kept.contains(&"boil.json".to_owned()));
+        assert!(out.join("carry/data/example/recipe/boil.json").exists());
+        assert_eq!(
+            report.recipes_unregistered,
+            ["bucket", "ghost"].map(|name| format!("data/example/recipe/{name}.json"))
+        );
         assert!(out.join("carry/data/example/recipe/gas.json").exists());
         assert!(out.join("carry/data/example/recipe/both.json").exists());
         fs::remove_dir_all(&dir).unwrap();

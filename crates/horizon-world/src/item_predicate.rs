@@ -187,8 +187,9 @@ fn holder_set_matches<L: ItemLookup>(env: &L, registry: &str, set: &Tag, candida
 }
 
 /// A predicate read from JSON, where a number in an item's own data has two readings: vanilla's
-/// smallest type, and the plain int or double that items made by earlier versions hold. Both have
-/// the same shape. Each component of each item is held against either, before anything is counted.
+/// smallest type, and the plain int or double that items made by earlier versions hold. Where the
+/// plain one lacks something (SNBT text stays text in it), the typed one stands in. Each component
+/// of each item is held against either, before anything is counted.
 #[derive(Clone, Copy)]
 struct Readings<'a> {
     typed: &'a Tag,

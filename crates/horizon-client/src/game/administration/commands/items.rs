@@ -2240,7 +2240,6 @@ fn edit_components(stack: &mut ItemStack, f: impl FnOnce(&mut horizon_core::nbt:
     stack.extra = extra;
     stack.tidy();
 }
-/// `SetCustomDataFunction.run`: `CustomData.update(stack, tag -> tag.merge(value))`.
 /// `SetCustomDataFunction.tag`: SNBT text, or the tag itself: as typed in a command, else read from
 /// the modifier's JSON.
 fn custom_data_tag(tag: ItemModifier<'_>) -> Tag {
@@ -2252,6 +2251,7 @@ fn custom_data_tag(tag: ItemModifier<'_>) -> Tag {
         (json, None) => horizon_client::item_data::component_json_to_tag("custom_data", json),
     }
 }
+/// `SetCustomDataFunction.run`: `CustomData.update(stack, tag -> tag.merge(value))`.
 fn set_custom_data(stack: &mut ItemStack, value: &Tag) {
     edit_components(stack, |c| {
         let mut data = match c.get(&"minecraft:custom_data".into()) {

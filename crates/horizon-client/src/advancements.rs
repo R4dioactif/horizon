@@ -1346,7 +1346,10 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
         && let Some(actual) = it.custom_data.as_ref()
     {
         let parsed = match pattern {
-            Value::String(s) => crate::command::snbt::parse_fully(s).ok().into_iter().collect(),
+            Value::String(s) => crate::command::snbt::parse_fully(s)
+                .ok()
+                .into_iter()
+                .collect(),
             Value::Object(_) => crate::item_data::component_readings("custom_data", pattern),
             _ => Vec::new(),
         };

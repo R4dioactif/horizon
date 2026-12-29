@@ -1709,9 +1709,10 @@ pub fn carry(
             {
                 // A global loot modifier's `conditions` list is one `condition` in 26.3's
                 // NeoForge, and the game refuses a file with the list. A mod's own type stays
-                // as it was.
+                // as it was, and so does a malformed file, for the game to refuse.
                 if let Ok(mut modifier) = serde_json::from_slice::<Value>(&bytes)
                     && modifier["type"] == "neoforge:add_table"
+                    && modifier["conditions"].is_array()
                 {
                     let before = modifier.clone();
                     upgrade_loot(&mut modifier);
@@ -5050,10 +5051,15 @@ mod tests {
         // A mod's own type is read by its own code: it stays as it was.
         let custom = br#"{"type": "example:swap", "conditions": [
             {"condition": "minecraft:random_chance", "chance": 0.5}]}"#;
-        let files: [(&str, &[u8]); 3] = [
+        // `conditions` that is no list: the game must see it and refuse the file. Without the
+        // key the table would be added to every other table.
+        let malformed = br#"{"type": "neoforge:add_table", "table": "example:seeds", "conditions":
+            {"condition": "neoforge:loot_table_id", "loot_table_id": "minecraft:blocks/short_grass"}}"#;
+        let files: [(&str, &[u8]); 4] = [
             ("data/example/loot_modifiers/one.json", one),
             ("data/example/loot_modifiers/two.json", two),
             ("data/example/loot_modifiers/custom.json", custom),
+            ("data/example/loot_modifiers/malformed.json", malformed),
         ];
         write_jar(&jar, &files);
         let info = crate::jar::JarInfo {
@@ -5082,10 +5088,10 @@ mod tests {
             json!({"type": "neoforge:add_table", "table": "example:seeds",
                 "condition": {"type": "minecraft:all_of", "terms": [grass, chance]}})
         );
-        assert_eq!(
-            read("custom.json"),
-            serde_json::from_slice::<Value>(custom).unwrap()
-        );
+        for (name, unchanged) in [("custom.json", &custom[..]), ("malformed.json", malformed)] {
+            let as_it_was: Value = serde_json::from_slice(unchanged).unwrap();
+            assert_eq!(read(name), as_it_was, "{name}");
+        }
         assert_eq!(report.loot_modifiers_upgraded, 2);
         fs::remove_dir_all(&dir).unwrap();
     }
